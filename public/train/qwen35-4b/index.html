@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Qwen3.5-4B Agentic Post-Training · Live Report · DreaMax</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Live training report: distillation SFT and agentic RL of a 4B model on software-engineering and terminal tasks.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script>(function(){var t=localStorage.getItem("dmx-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t;})();</script>
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap mast-inner">
+    <a class="kicker" href="/llm-training/">DreaMax · LLM Training</a>
+    <nav class="tabs" id="tabs"><a data-view="report" href="#report">Report</a><a data-view="metrics" href="#metrics">All metrics</a><a data-view="methods" href="#methods">Methods</a></nav>
+    <div class="mast-right"><span id="nav-status" class="sans small"></span><button class="icon-btn" id="theme-toggle" title="Light / dark" aria-label="Toggle theme">◐</button></div>
+  </div>
+</header>
+<main class="wrap" id="main"><div class="empty">loading…</div></main>
+<footer class="wrap foot sans small">
+  <span>Aggregate metrics only. Task identities, data sources and hyper-parameters are intentionally withheld.</span>
+  <span id="foot-updated"></span>
+</footer>
+<div class="modal hidden" id="modal"><div class="modal-backdrop" data-close></div>
+  <div class="modal-card"><div class="modal-head"><div><div class="modal-title mono" id="modal-title"></div><div class="modal-desc sans small" id="modal-desc"></div></div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="modal-stats mono small" id="modal-stats"></div><div class="chart-host" id="modal-chart"></div></div></div>
+<script src="charts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

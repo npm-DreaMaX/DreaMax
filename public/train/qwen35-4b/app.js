@@ -1,0 +1,373 @@
+/* Live training report. Data: one sanitised JSON bundle published every ~10 min (aggregate metrics only).
+   Views: #report · #metrics · #methods. Override the data source with ?data=<url> (local preview). */
+(function () {
+  "use strict";
+  const DATA_URL = new URLSearchParams(location.search).get("data") ||
+    "https://raw.githubusercontent.com/npm-DreaMaX/train-dashboard-data/main/qwen35-4b/data.json";
+  const POLL_MS = 120000;
+  const $ = (id) => document.getElementById(id);
+  const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const S = { d: null, view: "report", group: null, q: "", err: null,
+    prefs: Object.assign({ xMode: "step", smoothing: 0 }, JSON.parse(localStorage.getItem("dmx-q35") || "{}")) };
+  const save = () => localStorage.setItem("dmx-q35", JSON.stringify(S.prefs));
+
+  // ------------------------------------------------------------------ formats
+  const KIND = [
+    [/time$/, "dur"], [/(reward|groups\/(all_|mixed|hist)|mix\/|ratio|frac|rate|hit)/, "pct"],
+    [/(tokens|tflops)/, "compact"], [/(groups\/(finished|trained)|curriculum|sandboxes|turns_max)/, "int"], [/sft\/lr/, "sci"],
+  ];
+  const kindOf = (tag) => { for (const [re, k] of KIND) if (re.test(tag)) return k; return "num"; };
+  function fmt(v, kind) {
+    if (v == null || !isFinite(v)) return "—";
+    const a = Math.abs(v);
+    switch (kind) {
+      case "pct": { const p = 100 * v, ap = Math.abs(p); return (ap === 0 ? "0" : ap < 0.1 ? p.toPrecision(2) : ap < 10 ? p.toFixed(2) : p.toFixed(1)) + "%"; }
+      case "int": return Math.round(v).toLocaleString("en-US");
+      case "compact": return a >= 1e9 ? (v / 1e9).toFixed(2) + "B" : a >= 1e6 ? (v / 1e6).toFixed(2) + "M" : a >= 1e3 ? (v / 1e3).toFixed(1) + "k" : (+v.toPrecision(3)).toString();
+      case "dur": return dur(v);
+      case "sci": return v.toExponential(1);
+      default: return a !== 0 && (a < 1e-3 || a >= 1e5) ? v.toExponential(2) : (+v.toPrecision(3)).toString();
+    }
+  }
+  const dur = (s) => { if (s == null) return "—"; s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}h ${String(m).padStart(2, "0")}m` : m >= 10 ? `${m}m` : m ? `${m}m ${String(Math.floor(s % 60)).padStart(2, "0")}s` : `${Math.round(s)}s`; };
+  const stamp = (t) => (t ? new Date(t * 1000).toLocaleString("sv-SE", { hour12: false }).slice(0, 16) : "—");
+  const pp = (v) => (v == null ? "—" : (100 * v).toFixed(1));
+  const sgn = (v, digits = 1) => (v == null ? "" : (v >= 0 ? "+" : "−") + Math.abs(100 * v).toFixed(digits));
+
+  const DESC = {
+    "reward/avg@8": "每题 8 次 rollout 的平均通过率（训练分布上）",
+    "groups/all_fail": "8 次全失败的题组占比（无梯度）", "groups/mixed": "有成有败、参与训练的题组占比", "groups/all_pass": "8 次全通过的题组占比（无梯度）",
+    "groups/finished": "本步完成的题组数", "groups/trained": "奖励有差异、进入梯度的题组数",
+    "optim/entropy": "策略 token 熵；持续下降意味着探索在收缩", "optim/policy_loss": "策略梯度损失（token 均值）",
+    "optim/grad_norm": "裁剪前的全局梯度范数", "optim/train_infer_logprob_gap": "训练引擎与推理引擎对同一 token 的 |Δ log p|",
+    "optim/is_mask_rate": "重要性权重越界被屏蔽的 token 比例", "optim/policy_kl": "新旧策略间的近似 KL（仅监控，不进损失）",
+    "rollout/turns_mean": "每条轨迹的平均交互轮数", "rollout/turns_max": "本步最长轨迹的轮数",
+    "rollout/tokens_mean": "每条轨迹的平均总 token", "rollout/tokens_mean_success": "成功轨迹平均 token", "rollout/tokens_mean_failure": "失败轨迹平均 token",
+    "rollout/tokens_p90": "轨迹 token 的 90 分位", "rollout/response_tokens_mean": "模型生成 token 的平均数",
+    "rollout/truncated_ratio": "因长度 / 轮数预算被截断的轨迹比例", "rollout/repetition_frac": "检测到重复退化的轨迹比例",
+    "rollout/infra_error_rate": "沙箱 / 基础设施失败的会话比例（不计入奖励）", "rollout/policy_lag": "rollout 落后于当前策略的平均版本数",
+    "curriculum/active": "处于活跃采样区的题数", "curriculum/mastered": "已稳定掌握、降低采样的题数", "curriculum/hard": "暂时过难、降低采样的题数", "curriculum/seen": "累计被采样过的题数",
+    "system/step_time": "一次参数更新的墙钟时间", "system/rollout_time": "本步收集 rollout 的时间", "system/train_time": "本步训练（前向 + 反向 + 更新）时间",
+    "system/tokens_per_step": "每步参与训练的 token 数", "system/train_tokens_per_gpu_s": "训练吞吐（每 GPU 每秒 token）", "system/train_tflops": "训练算力利用（TFLOPS / GPU）",
+    "system/prefix_cache_hit": "推理端前缀缓存命中率", "system/concurrent_sandboxes": "同时运行的沙箱会话数",
+    "sft/loss": "assistant token 上的交叉熵（token 均值）", "sft/grad_norm": "裁剪前的全局梯度范数", "sft/lr": "学习率（余弦退火）",
+    "sft/tokens_per_step": "每步训练 token 数", "sft/step_time": "每步墙钟时间", "sft/response_tokens_mean": "每条轨迹中被监督的 token 数", "sft/train_tflops": "训练算力利用",
+  };
+  const DOMAINS = [["swe-py", "SWE · Python"], ["swe-multi", "SWE · 多语言"], ["term-a", "Terminal · A"], ["term-b", "Terminal · B"]];
+  const desc = (tag) => DESC[tag] || (tag.startsWith("reward/") ? "该领域的平均通过率" : tag.startsWith("mix/") ? "该领域在训练批次中的题组占比" : tag.startsWith("groups/hist/") ? "通过数为该值的题组数" : "");
+
+  // ------------------------------------------------------------------ data access
+  const run = (kind) => (S.d ? S.d.runs.find((r) => r.kind === kind) : null);
+  const runColor = (kind) => Charts.palette()[kind === "sft" ? 0 : 1];
+  const ser = (r, tag) => (r && r.series[tag]) || [];
+  const lastOf = (a) => { for (let i = a.length - 1; i >= 0; i--) if (a[i] != null) return a[i]; return null; };
+  const xOf = (r) => (S.prefs.xMode === "time" ? r.walls.map((w) => (w - (r.start || r.walls[0])) / 3600) : r.steps);
+  const xFmt = () => (S.prefs.xMode === "time" ? (v) => v.toFixed(1) + "h" : (v) => String(Math.round(v)));
+  const evalsOf = (runKey) => S.d.evals.filter((e) => e.run === runKey);
+  const baseEval = () => S.d.evals.find((e) => e.run === "base");
+  const initEval = () => { const s = evalsOf("sft-v1"); return s.length ? s.reduce((b, e) => ((e.metrics["pass@1"] ?? -1) > (b.metrics["pass@1"] ?? -1) ? e : b)) : null; };
+  const wilson = (p, n) => { if (p == null || !n) return [null, null]; const z = 1.96, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d; return [Math.max(0, c - h), Math.min(1, c + h)]; };
+
+  async function load() {
+    const r = await fetch(DATA_URL + (DATA_URL.includes("?") ? "&" : "?") + "t=" + Math.floor(Date.now() / 60000), { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    S.d = await r.json();
+  }
+
+  // ------------------------------------------------------------------ figures
+  const draws = [];
+  let figNo = 0, tabNo = 0;
+  const letter = (i) => "(" + "abcdefghijklmnopqrstuvwxyz"[i] + ")";
+  function panel(title, label, value, description, drawFn, onOpen) {
+    const p = el("article", "panel");
+    p.innerHTML = `<div class="panel-head"><div class="panel-title"><span class="pl">${label}</span>${esc(title)}</div><div class="panel-val">${value ?? ""}</div></div><div class="panel-desc">${esc(description || "")}</div><div class="chart-host"></div>`;
+    const host = p.querySelector(".chart-host");
+    const draw = () => { Charts.dispose(host); drawFn(host); };
+    draws.push(draw); requestAnimationFrame(draw);
+    if (onOpen) p.onclick = (e) => { if (!e.target.closest(".tip")) onOpen(); }; else p.style.cursor = "default";
+    return p;
+  }
+  // spec: {title, tags:[tag]|tag, names?, refs?, yMin?}
+  function metricPanel(r, spec, i) {
+    const tags = [].concat(spec.tags), multi = tags.length > 1, k = spec.kind || kindOf(tags[0]);
+    const val = multi ? "" : fmt(lastOf(ser(r, tags[0])), k);
+    const mk = (host, height) => Charts.line(host, {
+      series: tags.map((t, j) => ({ name: multi ? (spec.names ? spec.names[j] : t.split("/").pop()) : r.label, color: multi ? Charts.palette()[j] : runColor(r.kind), x: xOf(r), y: ser(r, t) })),
+      xMode: S.prefs.xMode + (height ? "-modal" : ""), integerX: S.prefs.xMode === "step", smoothing: S.prefs.smoothing,
+      log: spec.log, refs: spec.refs, yMin: spec.yMin, fmt: (v) => fmt(v, k), xFmt: xFmt(), xLabel: S.prefs.xMode === "time" ? "t" : "step", height: height || 170,
+    });
+    return panel(spec.title, letter(i), val, spec.desc || desc(tags[0]), (h) => mk(h), () => openModal(spec.title, spec.desc || desc(tags[0]), tags.flatMap((t) => ser(r, t)), k, (h) => mk(h, 420)));
+  }
+  function figure(parent, panels, caption, cls) {
+    figNo++;
+    const g = el("div", "figgrid" + (cls ? " " + cls : "")); panels.forEach((p) => g.appendChild(p));
+    parent.appendChild(g); parent.appendChild(el("p", "caption", `<b>Figure ${figNo}.</b>${caption}`));
+  }
+  function controls() {
+    const c = el("div", "controls");
+    c.innerHTML = `<span>x 轴<span class="seg" data-k="xMode"><button data-v="step">update</button><button data-v="time">wall-clock</button></span></span>
+      <span>平滑 (EMA) <input type="range" min="0" max="0.95" step="0.05" value="${S.prefs.smoothing}"> <span class="mono" data-f>${S.prefs.smoothing.toFixed(2)}</span></span>`;
+    c.querySelectorAll(".seg button").forEach((b) => { if (S.prefs.xMode === b.dataset.v) b.classList.add("on"); b.onclick = () => { S.prefs.xMode = b.dataset.v; save(); render(); }; });
+    const rg = c.querySelector("input"); rg.oninput = () => { S.prefs.smoothing = +rg.value; c.querySelector("[data-f]").textContent = (+rg.value).toFixed(2); save(); draws.forEach((d) => d()); };
+    return c;
+  }
+
+  // ------------------------------------------------------------------ report sections
+  function titleBlock(root) {
+    const rl = run("rl"), live = S.d.runs.some((r) => r.mode === "live");
+    const t = el("div", "titleblock");
+    t.innerHTML = `<h1>Qwen3.5-4B 智能体后训练：教师蒸馏 SFT 与长程强化学习</h1>
+      <div class="byline"><span><b>DreaMax</b> · Live training report</span><span>模型 Qwen3.5-4B（dense）· 软件工程与终端任务</span>
+      <span><span class="dot ${live ? "live" : ""}"></span>${live ? `RL 进行中 · update ${rl?.step.last ?? "—"}` : "idle"}</span><span>数据更新于 ${stamp(S.d.exported_at)}</span></div>`;
+    root.appendChild(t);
+  }
+  function abstract(root) {
+    const b = baseEval(), i = initEval(), rl = run("rl"), sft = run("sft");
+    const rlE = evalsOf("rl-v1"), lastRl = rlE[rlE.length - 1];
+    const best = [b, i, ...rlE].filter(Boolean).reduce((x, e) => ((e.metrics["pass@1"] ?? -1) > (x.metrics["pass@1"] ?? -1) ? e : x), b || i);
+    const rew = lastOf(ser(rl, "reward/avg@8")), tokens = (sft?.totals.tokens_cum || 0) + (rl?.totals.tokens_cum || 0);
+    const a = el("div", "abstract");
+    const txt = `我们在真实的容器化软件工程与终端任务上对 4B 参数模型进行两阶段后训练。第一阶段用更强教师模型在同一智能体框架下产生的、经测试验证通过的轨迹做蒸馏 SFT：
+      held-out 开发集的 pass@1 从基座的 <b>${pp(b?.metrics["pass@1"])}%</b> 提升到 <b>${pp(i?.metrics["pass@1"])}%</b>（SFT step ${i?.step ?? "—"}），pass@4 从 ${pp(b?.metrics["pass@4"])}% 到 ${pp(i?.metrics["pass@4"])}%。
+      第二阶段从该检查点出发，以可执行测试作为唯一奖励进行组相对策略梯度 RL（长上下文、上百轮交互）。目前 RL 已完成 <b>${rl?.step.last ?? 0}</b> 次参数更新，训练分布上的平均通过率为 ${rew == null ? "—" : pp(rew) + "%"}；
+      ${lastRl ? `最近一次 held-out 评测（update ${lastRl.step}）pass@1 为 <b>${pp(lastRl.metrics["pass@1"])}%</b>，相对 SFT 初始化 ${sgn(lastRl.metrics["pass@1"] - (i?.metrics["pass@1"] ?? 0))} pt。` : "首次 held-out 评测在第 10 次更新后进行。"}
+      本页数据直接来自训练日志，自动更新。`;
+    const d1 = best && b ? best.metrics["pass@1"] - b.metrics["pass@1"] : null;
+    a.innerHTML = `<div><div class="label">Abstract</div><p>${txt}</p></div>
+      <div class="tiles">
+        <div class="tile"><div class="k">Held-out pass@1 · 最佳</div><div class="v num">${pp(best?.metrics["pass@1"])}%</div><div class="d"><span class="${d1 >= 0 ? "up" : "down"}">${d1 >= 0 ? "▲" : "▼"} ${sgn(d1)} pt</span> vs 基座 · ${esc(best?.model || "")}</div></div>
+        <div class="tile"><div class="k">Held-out pass@4 · 同一模型</div><div class="v num">${pp(best?.metrics["pass@4"])}%</div><div class="d">基座 ${pp(b?.metrics["pass@4"])}%</div></div>
+        <div class="tile"><div class="k">RL 参数更新</div><div class="v num">${rl?.step.last ?? 0}</div><div class="d">已运行 ${dur(rl?.start ? (rl.end || Date.now() / 1000) - rl.start : null)}</div></div>
+        <div class="tile"><div class="k">累计训练 token</div><div class="v num">${fmt(tokens, "compact")}</div><div class="d">SFT ${fmt(sft?.totals.tokens_cum, "compact")} · RL ${fmt(rl?.totals.tokens_cum, "compact")}</div></div>
+      </div>`;
+    root.appendChild(a);
+  }
+  function sec(root, no, title, lede) { const s = el("section", "sec"); s.innerHTML = `<h2><span class="no">${no}</span>${title}</h2>${lede ? `<p class="lede">${lede}</p>` : ""}`; root.appendChild(s); return s; }
+  function sub(parent, no, title) { parent.appendChild(el("h3", "sub", `<span class="no">${no}</span>${title}`)); }
+
+  function runsSection(root) {
+    const s = sec(root, "1", "训练运行", "只列正式运行；冒烟测试、数据准备与对照实验不在此页。");
+    const box = el("div", "runs");
+    for (const r of [run("sft"), run("rl")].filter(Boolean)) {
+      const live = r.mode === "live", st = r.step, frac = st.expected ? Math.min(1, (st.since || 0) / st.expected) : null;
+      const row = el("div", "run");
+      row.innerHTML = `<div><div class="name"><i class="sw" style="background:${runColor(r.kind)}"></i>${esc(r.label)}</div><div class="state"><span class="dot ${live ? "live" : ""}"></span>${live ? "进行中" : "已完成"}</div></div>
+        <div class="stepn num">${st.last ?? "—"}<small>${r.kind === "rl" ? "updates" : "steps"}</small></div>
+        <div class="meta">开始 <b>${stamp(r.start)}</b> · 用时 <b>${dur(r.start ? (r.end || (live ? Date.now() / 1000 : st.last_wall)) - r.start : null)}</b><br>
+          token <b>${fmt(r.totals.tokens_cum, "compact")}</b> · 轨迹 <b>${fmt(r.totals.trained_cum, "int")}</b>${r.kind === "rl" ? ` · 沙箱会话 <b>${fmt(r.totals.sandboxes_cum, "int")}</b>` : ""}</div>
+        <div class="meta">${live && frac != null ? `当前 update 已 ${dur(st.since)} / 典型 ${dur(st.expected)}<div class="track"><span style="width:${(100 * frac).toFixed(1)}%"></span></div>${st.target ? `本批已收集 ${st.accepted ?? 0} / ${st.target} 个有效题组` : ""}` : r.kind === "sft" ? `RL 初始化选用 step ${initEval()?.step ?? "—"}（见表 1）` : ""}</div>`;
+      box.appendChild(row);
+    }
+    s.appendChild(box);
+    const rl = run("rl"); if (!rl) return;
+    sub(s, "1.1", "稳定性检查（最近一次更新）");
+    const L = (t) => lastOf(ser(rl, t)), e0 = ser(rl, "optim/entropy").find((v) => v != null);
+    const rows = [
+      ["策略熵", L("optim/entropy"), (v) => (v < 0.1 ? "crit" : e0 && v < 0.5 * e0 ? "warn" : "ok"), "≥ 0.1，且不低于初值一半", "num"],
+      ["训推 log-prob 差", L("optim/train_infer_logprob_gap"), (v) => (v > 0.05 ? "crit" : v > 0.02 ? "warn" : "ok"), "≤ 0.02", "num"],
+      ["重要性权重屏蔽率", L("optim/is_mask_rate"), (v) => (v > 1e-2 ? "crit" : v > 1e-3 ? "warn" : "ok"), "≤ 0.1%", "pct"],
+      ["梯度范数", L("optim/grad_norm"), (v) => (!isFinite(v) || v === 0 ? "crit" : "ok"), "有限且非零", "num"],
+      ["基础设施失败率", L("rollout/infra_error_rate"), (v) => (v > 0.25 ? "crit" : v > 0.1 ? "warn" : "ok"), "≤ 10%（不计入奖励）", "pct"],
+      ["截断率", L("rollout/truncated_ratio"), (v) => (v > 0.2 ? "warn" : "ok"), "≤ 20%", "pct"],
+    ];
+    const rlE = evalsOf("rl-v1"), init = initEval();
+    if (rlE.length && init) rows.push(["held-out pass@1 vs 初始化", rlE[rlE.length - 1].metrics["pass@1"], (v) => (v >= init.metrics["pass@1"] ? "ok" : "warn"), `≥ ${pp(init.metrics["pass@1"])}%`, "pct"]);
+    const icon = { ok: "✓", warn: "!", crit: "✕", na: "–" }, word = { ok: "正常", warn: "关注", crit: "越线", na: "暂无" };
+    const g = el("div", "checks");
+    g.innerHTML = rows.map(([name, v, f, rule, k]) => { const c = v == null ? "na" : f(v); return `<div class="check"><span class="ic ${c}" aria-hidden="true">${icon[c]}</span><span><b>${name}</b><span class="rule">${word[c]} · ${rule}</span></span><span class="cv">${fmt(v, k)}</span></div>`; }).join("");
+    s.appendChild(g);
+  }
+
+  function evalSection(root) {
+    const s = sec(root, "2", "Held-out 评测", "开发集中的题目不参与任何训练；每题独立采样 4 次（温度 1.0），报告 pass@1（全部采样的平均通过率）与 pass@4（至少一次通过的题目比例）。最终测试集只在全部训练结束后评测一次，不在此页展示。");
+    const b = baseEval(), init = initEval(), rows = S.d.evals;
+    const cols = [["pass@1", "pass@1"], ["pass@4", "pass@4"], ["pass@1/swe", "SWE"], ["pass@1/term-a", "Term-A"], ["pass@1/term-b", "Term-B"]];
+    const best = Object.fromEntries(cols.map(([k]) => [k, Math.max(...rows.map((e) => e.metrics[k] ?? -1))]));
+    const stage = (e) => (e.run === "base" ? "—" : e.run === "sft-v1" ? "SFT" : "RL");
+    tabNo++;
+    const tw = el("div", "table-wrap");
+    const body = (list) => list.map((e) => {
+      const [lo, hi] = wilson(e.metrics["pass@1"], e.metrics.n);
+      return `<tr class="${e === init ? "sel" : ""}"><td>${esc(e.run === "rl-v1" ? `RL update ${e.step}` : e.model === "base" ? "Qwen3.5-4B 基座" : e.model)}</td><td>${stage(e)}</td>
+        ${cols.map(([k], j) => `<td class="${e.metrics[k] === best[k] && rows.length > 1 ? "best" : ""}">${pp(e.metrics[k])}${j === 0 && lo != null ? `<span class="ci">[${pp(lo)}, ${pp(hi)}]</span>` : ""}</td>`).join("")}
+        <td>${e.metrics.entropy == null ? "—" : e.metrics.entropy.toFixed(3)}</td><td>${e.metrics.n ?? "—"}</td></tr>`;
+    }).join("");
+    tw.innerHTML = `<table class="paper"><thead><tr><th>模型</th><th>阶段</th><th>pass@1 [95% CI]</th><th>pass@4</th><th>SWE</th><th>Term-A</th><th>Term-B</th><th>熵</th><th>有效采样</th></tr></thead><tbody>
+      ${body(rows.filter((e) => e.run !== "rl-v1"))}
+      ${evalsOf("rl-v1").length ? `<tr class="grp"><td colspan="9">RL v1（从 ● 行初始化）</td></tr>${body(evalsOf("rl-v1"))}` : `<tr class="grp"><td colspan="9">RL v1：首次评测在第 10 次更新后</td></tr>`}
+      </tbody></table>`;
+    s.appendChild(tw);
+    s.appendChild(el("p", "caption", `<b>Table ${tabNo}.</b>开发集结果（%）。领域列为该领域的 pass@1。区间为按采样计算的 Wilson 95% 区间；同一题目的 4 次采样并不独立，真实不确定性更大，因此差值小于约 5 pt 时应谨慎解读。每列最优值加粗；● 标记被选作 RL 初始化的检查点（pass@1 上升、pass@4 不降且熵未坍缩）。`));
+
+    // Figure: held-out metrics along RL, starting from the init checkpoint (update 0)
+    const rlE = evalsOf("rl-v1");
+    const pts = init ? [{ step: 0, metrics: init.metrics }, ...rlE] : rlE;
+    const specs = [["pass@1", "pass@1 · 全部", "pass@1", "pct"], ["pass@1/swe", "pass@1 · SWE", "pass@1/swe", "pct"], ["pass@1/term-a", "pass@1 · Term-A", "pass@1/term-a", "pct"],
+      ["pass@1/term-b", "pass@1 · Term-B", "pass@1/term-b", "pct"], ["pass@4", "pass@4 · 全部", "pass@4", "pct"], ["entropy", "采样熵", "entropy", "num"]];
+    const panels = specs.map(([k, title, , kind], i) => {
+      const nk = k === "pass@1" ? "n" : k.startsWith("pass@1/") ? "n/" + k.split("/")[1] : null;
+      const ci = pts.map((e) => (nk ? wilson(e.metrics[k], e.metrics[nk]) : [null, null]));
+      const refs = b && b.metrics[k] != null ? [{ y: b.metrics[k], label: `基座 ${kind === "pct" ? pp(b.metrics[k]) + "%" : b.metrics[k].toFixed(3)}` }] : [];
+      const mk = (host, height) => Charts.line(host, { series: [{ name: "RL v1", color: runColor("rl"), x: pts.map((e) => e.step), y: pts.map((e) => e.metrics[k] ?? null), lo: ci.map((c) => c[0]), hi: ci.map((c) => c[1]) }],
+        xMode: "eval" + (height ? "-modal" : ""), integerX: true, refs, xMin: -0.4, xMax: Math.max(10, ...pts.map((e) => e.step)), fmt: (v) => fmt(v, kind), xFmt: (v) => String(Math.round(v)), xLabel: "update", height: height || 170, sparseNote: false });
+      const last = pts[pts.length - 1];
+      return panel(title, letter(i), last ? fmt(last.metrics[k], kind) : "", i === 0 ? "update 0 = SFT 初始化；竖线为 95% 区间" : "", (h) => mk(h), () => openModal(title, "held-out 开发集 · 沿 RL 更新", pts.map((e) => e.metrics[k]), kind, (h) => mk(h, 420)));
+    });
+    figure(s, panels, `沿 RL 更新的 held-out 指标。update 0 为 SFT 初始化检查点，虚线为基座模型。每 10 次更新评测一次${rlE.length ? "" : "，当前只有初始化点"}。`);
+  }
+
+  function rlSection(root) {
+    const rl = run("rl"); if (!rl) return;
+    const s = sec(root, "3", "RL 训练动态", "以下统计均来自训练分布上的 rollout（每题一组 8 次采样），与 held-out 评测相互独立。");
+    s.appendChild(controls());
+    const D = DOMAINS.map((d) => d[1]);
+    sub(s, "3.1", "奖励与难度分布");
+    const hist = Array.from({ length: 9 }, (_, i) => lastOf(ser(rl, `groups/hist/${i}`)));
+    const histPanel = panel(`通过数分布 · update ${rl.step.last ?? "—"}`, letter(3), "", "本步题组按“8 次中通过几次”的占比；两端不产生梯度",
+      (h) => Charts.bars(h, { labels: hist.map((_, i) => `${i}/8`), values: hist, color: runColor("rl"), fmt: (v) => fmt(v, "pct"), height: 170 }));
+    figure(s, [
+      metricPanel(rl, { title: "平均通过率 avg@8", tags: "reward/avg@8", yMin: 0 }, 0),
+      metricPanel(rl, { title: "各领域通过率", tags: DOMAINS.map((d) => "reward/" + d[0]), names: D, yMin: 0, desc: "训练分布上，各任务领域的 avg@8" }, 1),
+      metricPanel(rl, { title: "题组结果构成", tags: ["groups/all_fail", "groups/mixed", "groups/all_pass"], names: ["全失败", "有差异", "全通过"], yMin: 0, desc: "只有“有差异”的题组提供学习信号" }, 2),
+      histPanel,
+      metricPanel(rl, { title: "题组数", tags: ["groups/finished", "groups/trained"], names: ["完成", "进入训练"], yMin: 0, desc: "完成的题组中奖励有差异者进入梯度" }, 4),
+      metricPanel(rl, { title: "训练批次的领域构成", tags: DOMAINS.map((d) => "mix/" + d[0]), names: D, yMin: 0, desc: "每次更新所用题组按领域的占比" }, 5),
+    ], "奖励与难度。(a–b) 训练分布上的通过率会随课程调度而变化，不能直接当作泛化指标；(c–e) 组相对优势只在组内奖励有差异时非零，因此有效题组的比例决定了每步的有效样本量。");
+    sub(s, "3.2", "优化稳定性");
+    figure(s, [
+      metricPanel(rl, { title: "策略熵", tags: "optim/entropy", refs: [{ y: 0.1, label: "坍缩线 0.1" }] }, 0),
+      metricPanel(rl, { title: "训推 log-prob 差", tags: "optim/train_infer_logprob_gap", refs: [{ y: 0.02, label: "红线 0.02" }], yMin: 0 }, 1),
+      metricPanel(rl, { title: "重要性权重屏蔽率", tags: "optim/is_mask_rate", refs: [{ y: 1e-3, label: "0.1%" }], yMin: 0 }, 2),
+      metricPanel(rl, { title: "梯度范数", tags: "optim/grad_norm", yMin: 0 }, 3),
+      metricPanel(rl, { title: "策略损失", tags: "optim/policy_loss" }, 4),
+    ], "优化稳定性。训练与推理使用不同引擎，二者对同一 token 的概率差（b）过大时离策略校正会失效；越界的重要性权重被屏蔽（c）。熵（a）持续快速下降是模式坍缩的先兆。虚线为监控阈值，越线会自动告警并暂停。");
+    sub(s, "3.3", "Rollout 行为");
+    figure(s, [
+      metricPanel(rl, { title: "交互轮数", tags: ["rollout/turns_mean", "rollout/turns_max"], names: ["平均", "最大"], kind: "num", yMin: 0, desc: "每条轨迹中模型与环境的交互轮数" }, 0),
+      metricPanel(rl, { title: "轨迹长度：成功 vs 失败", tags: ["rollout/tokens_mean_success", "rollout/tokens_mean_failure"], names: ["成功", "失败"], yMin: 0, desc: "长度差可提示“越长越好”或“过早放弃”的偏移" }, 1),
+      metricPanel(rl, { title: "截断率", tags: "rollout/truncated_ratio", yMin: 0 }, 2),
+      metricPanel(rl, { title: "基础设施失败率", tags: "rollout/infra_error_rate", refs: [{ y: 0.1, label: "10%" }], yMin: 0 }, 3),
+      metricPanel(rl, { title: "策略滞后", tags: "rollout/policy_lag", kind: "num", yMin: 0 }, 4),
+      metricPanel(rl, { title: "重复退化比例", tags: "rollout/repetition_frac", yMin: 0 }, 5),
+    ], "Rollout 行为。基础设施失败（沙箱或网络故障）的会话不计入奖励，也不参与训练；由模型自身动作造成的环境损坏按失败计。异步收集导致的策略滞后（e）有上限。");
+    sub(s, "3.4", "课程与系统");
+    figure(s, [
+      metricPanel(rl, { title: "课程状态", tags: ["curriculum/active", "curriculum/mastered", "curriculum/hard"], names: ["活跃", "已掌握", "过难"], kind: "int", yMin: 0, desc: "按每题的历史通过率在三种状态间迁移" }, 0),
+      metricPanel(rl, { title: "单步耗时", tags: ["system/step_time", "system/rollout_time", "system/train_time"], names: ["总计", "rollout", "训练"], kind: "dur", yMin: 0, desc: "rollout 与训练部分重叠，二者之和可大于总计" }, 1),
+      metricPanel(rl, { title: "每步训练 token", tags: "system/tokens_per_step", yMin: 0 }, 2),
+      metricPanel(rl, { title: "训练吞吐", tags: "system/train_tokens_per_gpu_s", kind: "compact", yMin: 0 }, 3),
+      metricPanel(rl, { title: "训练算力利用", tags: "system/train_tflops", kind: "num", yMin: 0, desc: "TFLOPS / GPU（训练阶段）" }, 4),
+      metricPanel(rl, { title: "累计采样过的题", tags: "curriculum/seen", kind: "int", yMin: 0 }, 5),
+    ], "课程与系统。(a, f) 自适应课程把采样预算集中在“可学习”区间并持续引入新题；(b–e) 一次更新的大部分时间花在长程 rollout 上。");
+  }
+
+  function sftSection(root) {
+    const sft = run("sft"); if (!sft) return;
+    const s = sec(root, "4", "SFT 训练曲线", "教师轨迹蒸馏；只在 assistant token 上计算损失。");
+    figure(s, [
+      metricPanel(sft, { title: "训练损失", tags: "sft/loss" }, 0),
+      metricPanel(sft, { title: "梯度范数", tags: "sft/grad_norm", yMin: 0 }, 1),
+      metricPanel(sft, { title: "学习率", tags: "sft/lr", yMin: 0 }, 2),
+      metricPanel(sft, { title: "每步 token", tags: "sft/tokens_per_step", yMin: 0 }, 3),
+      metricPanel(sft, { title: "每条轨迹监督 token", tags: "sft/response_tokens_mean", yMin: 0 }, 4),
+      metricPanel(sft, { title: "单步耗时", tags: "sft/step_time", yMin: 0 }, 5),
+    ], "SFT 训练曲线。轨迹长度差异很大，每步 token 数（d）随批次波动；训练损失的阶梯形下降对应 epoch 边界。验收看的是表 1 的 held-out 指标，而不是训练损失。");
+  }
+
+  function renderReport(root) {
+    figNo = 0; tabNo = 0;
+    titleBlock(root); abstract(root); runsSection(root); evalSection(root); rlSection(root); sftSection(root);
+  }
+
+  // ------------------------------------------------------------------ all-metrics explorer
+  function renderMetrics(root) {
+    const all = [];
+    for (const r of S.d.runs) for (const t of Object.keys(r.series)) all.push([r, t]);
+    const groups = {}; for (const [r, t] of all) (groups[`${r.label} · ${t.split("/")[0]}`] ||= []).push([r, t]);
+    const names = Object.keys(groups);
+    if (!S.group || !groups[S.group]) S.group = names[0];
+    root.appendChild(el("div", "titleblock", `<h1>All metrics</h1><div class="byline"><span>本页公开的全部 ${all.length} 条曲线；点击任意图放大。</span></div>`));
+    const ex = el("div", "explorer"), side = el("div", "tree"), mainc = el("div");
+    side.innerHTML = `<input class="search" placeholder="筛选指标…" value="${esc(S.q)}"><div></div>`;
+    const list = side.lastChild;
+    const drawList = () => { const q = S.q.toLowerCase(); list.innerHTML = names.map((g) => { const n = groups[g].filter(([, t]) => t.toLowerCase().includes(q)).length; return n ? `<a data-g="${esc(g)}" class="${g === S.group && !q ? "on" : ""}"><span>${esc(g)}</span><span class="muted">${n}</span></a>` : ""; }).join("");
+      list.querySelectorAll("a").forEach((a) => (a.onclick = () => { S.group = a.dataset.g; S.q = ""; side.querySelector("input").value = ""; drawList(); drawMain(); })); };
+    const drawMain = () => {
+      draws.length = 0; mainc.innerHTML = ""; mainc.appendChild(controls());
+      const q = S.q.toLowerCase(), items = q ? all.filter(([, t]) => t.toLowerCase().includes(q)) : groups[S.group];
+      const g = el("div", "figgrid"); items.slice(0, 60).forEach(([r, t], i) => g.appendChild(metricPanel(r, { title: t, tags: t, desc: `${r.label} · ${desc(t)}` }, i % 26))); mainc.appendChild(g);
+    };
+    side.querySelector("input").oninput = (e) => { S.q = e.target.value; drawList(); drawMain(); };
+    ex.appendChild(side); ex.appendChild(mainc); root.appendChild(ex); drawList(); drawMain();
+  }
+
+  // ------------------------------------------------------------------ methods
+  function renderMethods(root) {
+    const m = el("article", "methods");
+    m.innerHTML = `<h1>Methods</h1><p class="muted sans small">训练配方概述 · 为避免复制，本节只描述方法结构，不公开数据来源、题目、超参数与工程细节。</p>
+      <h2><span class="no">1</span>目标</h2>
+      <p>让一个 4B 参数的 dense 模型在真实的软件工程与命令行任务上，像一个独立的智能体一样工作：阅读代码库、运行命令、修改文件、自行验证，直到任务完成。每道题都在独立的容器沙箱中执行，包含真实的代码仓库与工具链；任务是否完成只由隐藏的可执行测试判定。单条轨迹可以长达上百轮交互、十万级 token。</p>
+      <h2><span class="no">2</span>整体流程</h2>
+      <figure><div class="pipeline">
+        <div><b>环境与题库</b><span>可复现的容器化任务；先用参考解验证判分器</span></div>
+        <div><b>教师轨迹</b><span>更强的模型在同一智能体框架下解题</span></div>
+        <div><b>蒸馏 SFT</b><span>只保留测试通过的轨迹</span></div>
+        <div><b>验收闸门</b><span>held-out 开发集选择 RL 初始化</span></div>
+        <div><b>强化学习</b><span>可执行测试作为唯一奖励</span></div>
+        <div><b>最终评测</b><span>私有测试集，仅评一次</span></div>
+      </div><p class="caption"><b>Figure M1.</b>训练流程。每个阶段都有独立的验收标准，未通过则不进入下一阶段。</p></figure>
+      <h2><span class="no">3</span>环境与奖励</h2>
+      <ul><li>题目覆盖 Python 与多语言的软件工程修复任务，以及终端操作类任务；入库前都用参考解跑通判分器，排除“不可解”或“判分器有误”的题。</li>
+      <li>智能体使用通用的编码智能体框架（shell 与文件编辑工具），SFT、RL 与评测使用<b>同一套</b>框架，避免训练与评测的行为分布不一致。</li>
+      <li>奖励是二值的：隐藏测试全部通过为 1，否则为 0。不使用模型打分或过程奖励。</li>
+      <li>区分两类失败：沙箱或网络等基础设施故障的会话直接丢弃，不计奖励也不参与训练；由模型自身动作导致的环境损坏按失败计，避免模型学会“弄坏环境以逃避判分”。</li></ul>
+      <h2><span class="no">4</span>阶段一：蒸馏 SFT</h2>
+      <p>更强的教师模型在与学生完全相同的框架和预算下解题，每题采样多次，只保留通过测试的轨迹（拒绝采样），并按学生模型自己的对话模板重新渲染。损失只计算在 assistant token 上。训练中按固定间隔保存检查点，用 held-out 开发集做验收：pass@1 必须上升、pass@4 不得下降、策略熵不得明显坍缩——后两条是为了给 RL 保留探索空间。满足条件且 pass@1 最高的检查点被选作 RL 初始化。</p>
+      <h2><span class="no">5</span>阶段二：强化学习</h2>
+      <ul><li><b>目标函数：</b>组相对策略梯度。每题采样一组 rollout，以组内平均奖励为基线计算优势；损失按 token 平均；不加 KL 惩罚与熵奖励。</li>
+      <li><b>离策略校正：</b>rollout 由独立的推理引擎生成，训练引擎与之存在数值差异；用截断的重要性权重修正，并屏蔽权重越界的 token。</li>
+      <li><b>异步 rollout：</b>长程轨迹耗时差异极大，rollout 与训练异步进行，并对策略滞后设上限。</li>
+      <li><b>有效样本：</b>组内奖励全同的题组优势为零，直接过滤，每次更新都凑满固定数量的“有差异”题组。</li>
+      <li><b>自适应课程：</b>根据每题的历史通过率，把题目在“活跃 / 已掌握 / 过难”之间迁移，并持续引入未见过的题，使采样预算集中在当前模型可学习的区间。</li>
+      <li><b>长程预算：</b>上下文、单轮生成长度、交互轮数和墙钟时间都有上限，超出即截断并按失败计。</li></ul>
+      <h2><span class="no">6</span>评测协议</h2>
+      <p>开发集由训练中从不出现的题目组成，覆盖与训练相同的领域。每题独立采样 4 次（温度 1.0），报告 pass@1 与 pass@4，并给出 95% 区间。RL 期间每 10 次更新评测一次，用于发现退化与选择检查点。最终的私有测试集只对最终模型评测一次，不参与任何决策。</p>
+      <h2><span class="no">7</span>稳定性监控</h2>
+      <p>训练由一个监督进程全天候看护：出现 NaN、策略熵低于 0.1、训推概率差连续超过阈值、或一小时内全部会话都是基础设施失败时，自动停止训练并告警；梯度尖峰、屏蔽率升高、基础设施失败率超过 10%、held-out 指标连续低于初始化等情况触发告警。崩溃后从最近检查点自动恢复。</p>
+      <div class="note">本页只公开聚合指标。题目身份、数据来源与规模、全部超参数、课程调度规则与工程实现均未公开。</div>
+      <h2><span class="no">8</span>指标释义</h2>
+      <dl class="glossary">${Object.entries(DESC).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+    root.appendChild(m);
+  }
+
+  // ------------------------------------------------------------------ modal
+  function openModal(title, description, vals, kind, drawFn) {
+    $("modal").classList.remove("hidden"); $("modal-title").textContent = title; $("modal-desc").textContent = description || "";
+    const v = vals.filter((x) => x != null);
+    $("modal-stats").innerHTML = v.length ? `<span>last ${fmt(v[v.length - 1], kind)}</span><span>min ${fmt(Math.min(...v), kind)}</span><span>max ${fmt(Math.max(...v), kind)}</span><span>n ${v.length}</span>` : "";
+    const host = $("modal-chart"); Charts.dispose(host); drawFn(host);
+  }
+  document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => $("modal").classList.add("hidden")));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("modal").classList.add("hidden"); });
+
+  // ------------------------------------------------------------------ shell
+  function render() {
+    const root = $("main"); draws.length = 0; root.querySelectorAll(".chart-host").forEach(Charts.dispose); root.innerHTML = "";
+    document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.view === S.view));
+    if (!S.d) { root.appendChild(el("div", "empty", S.err ? "数据暂时无法加载，稍后自动重试。" : "loading…")); return; }
+    ({ report: renderReport, metrics: renderMetrics, methods: renderMethods })[S.view](root);
+    const live = S.d.runs.some((r) => r.mode === "live");
+    $("nav-status").innerHTML = `<span class="dot ${live ? "live" : ""}"></span>${live ? "live" : "idle"} · ${stamp(S.d.exported_at).slice(5)}`;
+    $("foot-updated").textContent = `数据导出 ${stamp(S.d.exported_at)} · 发布 ${stamp(S.d.published_at)}`;
+  }
+  async function poll() {
+    try { await load(); S.err = null; if (!(S.view === "metrics" && document.activeElement?.classList.contains("search")) && $("modal").classList.contains("hidden")) render(); }
+    catch (e) { S.err = e; if (!S.d) render(); }
+  }
+  function route() { const v = (location.hash.slice(1) || "report").split("/")[0]; S.view = ["report", "metrics", "methods"].includes(v) ? v : "report"; render(); window.scrollTo(0, 0); }
+  window.addEventListener("hashchange", route);
+  let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => draws.forEach((d) => d()), 120); });
+  $("theme-toggle").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = t; localStorage.setItem("dmx-theme", t); render(); };
+  route(); poll(); setInterval(poll, POLL_MS);
+})();
