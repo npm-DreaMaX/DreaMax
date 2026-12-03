@@ -2,9 +2,11 @@
    Views: #report · #metrics · #methods. Override the data source with ?data=<url> (local preview). */
 (function () {
   "use strict";
+  // Same page, two feeds: the public site reads the sanitised bundle; the local dashboard (behind the SSH tunnel)
+  // reads data/full.json, which adds raw metrics, real names, the sampler feed, notices and the private recipe.
+  const PUBLIC = /(^|\.)(dreamax\.pages\.dev|pages\.dev)$/.test(location.hostname);
   const DATA_URL = new URLSearchParams(location.search).get("data") ||
-    "https://raw.githubusercontent.com/npm-DreaMaX/train-dashboard-data/main/qwen35-4b/data.json";
-  const POLL_MS = 120000;
+    (PUBLIC ? "https://raw.githubusercontent.com/npm-DreaMaX/train-dashboard-data/main/qwen35-4b/data.json" : "data/full.json");
   const $ = (id) => document.getElementById(id);
   const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -55,6 +57,8 @@
     "sft/tokens_per_step": "每步训练 token 数", "sft/step_time": "每步墙钟时间", "sft/response_tokens_mean": "每条轨迹中被监督的 token 数", "sft/train_tflops": "训练算力利用",
   };
   const DOMAINS = [["swe-py", "SWE · Python"], ["swe-multi", "SWE · 多语言"], ["term-a", "Terminal · A"], ["term-b", "Terminal · B"]];
+  const dLabel = (alias) => (S.d && S.d.domain_labels && S.d.domain_labels[alias]) || (DOMAINS.find((d) => d[0] === alias) || [alias, alias])[1];
+  const eLabel = (alias, dflt) => (S.d && S.d.eval_labels && S.d.eval_labels[alias]) || dflt;
   const desc = (tag) => DESC[tag] || (tag.startsWith("reward/") ? "该领域的平均通过率" : tag.startsWith("mix/") ? "该领域在训练批次中的题组占比" : tag.startsWith("groups/hist/") ? "通过数为该值的题组数" : "");
 
   // ------------------------------------------------------------------ data access
@@ -70,7 +74,7 @@
   const wilson = (p, n) => { if (p == null || !n) return [null, null]; const z = 1.96, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d; return [Math.max(0, c - h), Math.min(1, c + h)]; };
 
   async function load() {
-    const r = await fetch(DATA_URL + (DATA_URL.includes("?") ? "&" : "?") + "t=" + Math.floor(Date.now() / 60000), { cache: "no-store" });
+    const r = await fetch(DATA_URL + (DATA_URL.includes("?") ? "&" : "?") + "t=" + (PUBLIC ? Math.floor(Date.now() / 60000) : Date.now()), { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     S.d = await r.json();
   }
@@ -90,6 +94,7 @@
   }
   // spec: {title, tags:[tag]|tag, names?, refs?, yMin?}
   function metricPanel(r, spec, i) {
+    if (spec.raw) r = Object.assign({}, r, { series: r.raw });
     const tags = [].concat(spec.tags), multi = tags.length > 1, k = spec.kind || kindOf(tags[0]);
     const val = multi ? "" : fmt(lastOf(ser(r, tags[0])), k);
     const mk = (host, height) => Charts.line(host, {
@@ -121,6 +126,8 @@
       <div class="byline"><span><b>DreaMax</b> · Live training report</span><span>模型 Qwen3.5-4B（dense）· 软件工程与终端任务</span>
       <span><span class="dot ${live ? "live" : ""}"></span>${live ? `RL 进行中 · update ${rl?.step.last ?? "—"}` : "idle"}</span><span>数据更新于 ${stamp(S.d.exported_at)}</span></div>`;
     root.appendChild(t);
+    if (S.d.private) for (const n of (S.d.notices || []).slice(0, 6))
+      root.appendChild(el("div", "notice", `<span class="ic ${n.level === "crit" ? "crit" : "warn"}" aria-hidden="true">!</span><span class="mono small muted">${stamp(n.t)}</span> <b>${esc(n.run || "")}</b> ${esc(n.text)}`));
   }
   function abstract(root) {
     const b = baseEval(), i = initEval(), rl = run("rl"), sft = run("sft");
@@ -180,7 +187,7 @@
   }
 
   function evalSection(root) {
-    const s = sec(root, "2", "Held-out 评测", "开发集中的题目不参与任何训练；每题独立采样 4 次（温度 1.0），报告 pass@1（全部采样的平均通过率）与 pass@4（至少一次通过的题目比例）。最终测试集只在全部训练结束后评测一次，不在此页展示。");
+    const s = sec(root, "2", "Held-out 评测" + (S.d.eval_set ? ` <span class="muted">· ${esc(S.d.eval_set)}</span>` : ""), "开发集中的题目不参与任何训练；每题独立采样 4 次（温度 1.0），报告 pass@1（全部采样的平均通过率）与 pass@4（至少一次通过的题目比例）。最终测试集只在全部训练结束后评测一次，不在此页展示。");
     const b = baseEval(), init = initEval(), rows = S.d.evals;
     const cols = [["pass@1", "pass@1"], ["pass@4", "pass@4"], ["pass@1/swe", "SWE"], ["pass@1/term-a", "Term-A"], ["pass@1/term-b", "Term-B"]];
     const best = Object.fromEntries(cols.map(([k]) => [k, Math.max(...rows.map((e) => e.metrics[k] ?? -1))]));
@@ -193,7 +200,7 @@
         ${cols.map(([k], j) => `<td class="${e.metrics[k] === best[k] && rows.length > 1 ? "best" : ""}">${pp(e.metrics[k])}${j === 0 && lo != null ? `<span class="ci">[${pp(lo)}, ${pp(hi)}]</span>` : ""}</td>`).join("")}
         <td>${e.metrics.entropy == null ? "—" : e.metrics.entropy.toFixed(3)}</td><td>${e.metrics.n ?? "—"}</td></tr>`;
     }).join("");
-    tw.innerHTML = `<table class="paper"><thead><tr><th>模型</th><th>阶段</th><th>pass@1 [95% CI]</th><th>pass@4</th><th>SWE</th><th>Term-A</th><th>Term-B</th><th>熵</th><th>有效采样</th></tr></thead><tbody>
+    tw.innerHTML = `<table class="paper"><thead><tr><th>模型</th><th>阶段</th><th>pass@1 [95% CI]</th><th>pass@4</th><th>${eLabel("swe", "SWE")}</th><th>${eLabel("term-a", "Term-A")}</th><th>${eLabel("term-b", "Term-B")}</th><th>熵</th><th>有效采样</th></tr></thead><tbody>
       ${body(rows.filter((e) => e.run !== "rl-v1"))}
       ${evalsOf("rl-v1").length ? `<tr class="grp"><td colspan="9">RL v1（从 ● 行初始化）</td></tr>${body(evalsOf("rl-v1"))}` : `<tr class="grp"><td colspan="9">RL v1：首次评测在第 10 次更新后</td></tr>`}
       </tbody></table>`;
@@ -203,8 +210,8 @@
     // Figure: held-out metrics along RL, starting from the init checkpoint (update 0)
     const rlE = evalsOf("rl-v1");
     const pts = init ? [{ step: 0, metrics: init.metrics }, ...rlE] : rlE;
-    const specs = [["pass@1", "pass@1 · 全部", "pass@1", "pct"], ["pass@1/swe", "pass@1 · SWE", "pass@1/swe", "pct"], ["pass@1/term-a", "pass@1 · Term-A", "pass@1/term-a", "pct"],
-      ["pass@1/term-b", "pass@1 · Term-B", "pass@1/term-b", "pct"], ["pass@4", "pass@4 · 全部", "pass@4", "pct"], ["entropy", "采样熵", "entropy", "num"]];
+    const specs = [["pass@1", "pass@1 · 全部", "pass@1", "pct"], ["pass@1/swe", "pass@1 · " + eLabel("swe", "SWE"), "pass@1/swe", "pct"], ["pass@1/term-a", "pass@1 · " + eLabel("term-a", "Term-A"), "pass@1/term-a", "pct"],
+      ["pass@1/term-b", "pass@1 · " + eLabel("term-b", "Term-B"), "pass@1/term-b", "pct"], ["pass@4", "pass@4 · 全部", "pass@4", "pct"], ["entropy", "采样熵", "entropy", "num"]];
     const panels = specs.map(([k, title, , kind], i) => {
       const nk = k === "pass@1" ? "n" : k.startsWith("pass@1/") ? "n/" + k.split("/")[1] : null;
       const ci = pts.map((e) => (nk ? wilson(e.metrics[k], e.metrics[nk]) : [null, null]));
@@ -221,7 +228,7 @@
     const rl = run("rl"); if (!rl) return;
     const s = sec(root, "3", "RL 训练动态", "以下统计均来自训练分布上的 rollout（每题一组 8 次采样），与 held-out 评测相互独立。");
     s.appendChild(controls());
-    const D = DOMAINS.map((d) => d[1]);
+    const D = DOMAINS.map((d) => dLabel(d[0]));
     sub(s, "3.1", "奖励与难度分布");
     const hist = Array.from({ length: 9 }, (_, i) => lastOf(ser(rl, `groups/hist/${i}`)));
     const histPanel = panel(`通过数分布 · update ${rl.step.last ?? "—"}`, letter(3), "", "本步题组按“8 次中通过几次”的占比；两端不产生梯度",
@@ -262,6 +269,18 @@
     ], "课程与系统。(a, f) 自适应课程把采样预算集中在“可学习”区间并持续引入新题；(b–e) 一次更新的大部分时间花在长程 rollout 上。");
   }
 
+  function samplerLive(root) {                                        // private only: in-step progress + event feed with task ids
+    const rl = run("rl"); if (!rl || !rl.live) return;
+    const lv = rl.live, p = lv.progress || {}, dom = p.by_domain || {};
+    const s = sec(root, "3.5", "采样器实况 <span class=\"muted\">· 仅本地</span>", `当前收集 update ${p.collecting_rollout ?? "—"}：已接受 ${p.accepted_groups ?? 0} / ${p.target_groups ?? "—"} 个有效题组${lv.log_time ? ` · 日志 ${stamp(lv.log_time)}` : ""}。`);
+    const names = Object.keys(dom);
+    const maxF = Math.max(1, ...names.map((d) => dom[d].finished || 0));
+    const g = el("div", "figgrid two");
+    g.innerHTML = `<article class="panel" style="cursor:default"><div class="panel-head"><div class="panel-title">本步各领域题组</div></div><div class="table-wrap">${names.length ? `<table class="paper"><thead><tr><th>领域</th><th>完成</th><th>有差异</th><th>全 0</th><th>全 1</th><th>infra 会话</th></tr></thead><tbody>${names.map((d) => { const x = dom[d]; return `<tr><td>${esc(d)}</td><td>${x.finished ?? 0}<span class="bar" style="width:${(50 * (x.finished || 0)) / maxF}px"></span></td><td>${x.measurable ?? 0}</td><td>${x.zero ?? 0}</td><td>${x.one ?? 0}</td><td>${x.infra_sessions ?? 0}</td></tr>`; }).join("")}</tbody></table>` : '<div class="nodata" style="height:120px">等待本步第一批题组</div>'}</div></article>
+      <article class="panel" style="cursor:default"><div class="panel-head"><div class="panel-title">事件流</div><div class="panel-val muted">${(lv.feed || []).length}</div></div><div class="feed">${(lv.feed || []).map((f) => `<div><span class="t">${stamp(f.t).slice(5)}</span><span class="${esc(f.kind)}">${esc(f.text)}</span></div>`).join("") || '<div class="muted">暂无事件</div>'}</div></article>`;
+    s.appendChild(g);
+  }
+
   function sftSection(root) {
     const sft = run("sft"); if (!sft) return;
     const s = sec(root, "4", "SFT 训练曲线", "教师轨迹蒸馏；只在 assistant token 上计算损失。");
@@ -277,17 +296,17 @@
 
   function renderReport(root) {
     figNo = 0; tabNo = 0;
-    titleBlock(root); abstract(root); runsSection(root); evalSection(root); rlSection(root); sftSection(root);
+    titleBlock(root); abstract(root); runsSection(root); evalSection(root); rlSection(root); samplerLive(root); sftSection(root);
   }
 
   // ------------------------------------------------------------------ all-metrics explorer
   function renderMetrics(root) {
     const all = [];
-    for (const r of S.d.runs) for (const t of Object.keys(r.series)) all.push([r, t]);
-    const groups = {}; for (const [r, t] of all) (groups[`${r.label} · ${t.split("/")[0]}`] ||= []).push([r, t]);
-    const names = Object.keys(groups);
+    for (const r of S.d.runs) for (const t of Object.keys(r.raw || r.series)) all.push([r, t]);
+    const groups = {}; for (const [r, t] of all) (groups[`${r.kind.toUpperCase()} · ${t.split("/")[0]}`] ||= []).push([r, t]);
+    const names = Object.keys(groups).sort((a, b) => (a.startsWith("RL") === b.startsWith("RL") ? a.localeCompare(b) : a.startsWith("RL") ? -1 : 1));
     if (!S.group || !groups[S.group]) S.group = names[0];
-    root.appendChild(el("div", "titleblock", `<h1>All metrics</h1><div class="byline"><span>本页公开的全部 ${all.length} 条曲线；点击任意图放大。</span></div>`));
+    root.appendChild(el("div", "titleblock", `<h1>All metrics</h1><div class="byline"><span>${S.d.private ? "本地完整版" : "本页公开"}的全部 ${all.length} 条曲线；点击任意图放大。</span></div>`));
     const ex = el("div", "explorer"), side = el("div", "tree"), mainc = el("div");
     side.innerHTML = `<input class="search" placeholder="筛选指标…" value="${esc(S.q)}"><div></div>`;
     const list = side.lastChild;
@@ -296,7 +315,7 @@
     const drawMain = () => {
       draws.length = 0; mainc.innerHTML = ""; mainc.appendChild(controls());
       const q = S.q.toLowerCase(), items = q ? all.filter(([, t]) => t.toLowerCase().includes(q)) : groups[S.group];
-      const g = el("div", "figgrid"); items.slice(0, 60).forEach(([r, t], i) => g.appendChild(metricPanel(r, { title: t, tags: t, desc: `${r.label} · ${desc(t)}` }, i % 26))); mainc.appendChild(g);
+      const g = el("div", "figgrid"); items.slice(0, 60).forEach(([r, t], i) => g.appendChild(metricPanel(r, { title: t, tags: t, raw: !!r.raw, desc: `${r.label}${desc(t) ? " · " + desc(t) : ""}` }, i % 26))); mainc.appendChild(g);
     };
     side.querySelector("input").oninput = (e) => { S.q = e.target.value; drawList(); drawMain(); };
     ex.appendChild(side); ex.appendChild(mainc); root.appendChild(ex); drawList(); drawMain();
@@ -336,6 +355,8 @@
       <h2><span class="no">7</span>稳定性监控</h2>
       <p>训练由一个监督进程全天候看护：出现 NaN、策略熵低于 0.1、训推概率差连续超过阈值、或一小时内全部会话都是基础设施失败时，自动停止训练并告警；梯度尖峰、屏蔽率升高、基础设施失败率超过 10%、held-out 指标连续低于初始化等情况触发告警。崩溃后从最近检查点自动恢复。</p>
       <div class="note">本页只公开聚合指标。题目身份、数据来源与规模、全部超参数、课程调度规则与工程实现均未公开。</div>
+      ${S.d.private && S.d.recipe ? `<h2><span class="no">A</span>完整配方 <span class="muted">· 仅本地，不对外发布</span></h2>
+      <table class="paper recipe"><tbody>${S.d.recipe.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</tbody></table>` : ""}
       <h2><span class="no">8</span>指标释义</h2>
       <dl class="glossary">${Object.entries(DESC).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
     root.appendChild(m);
@@ -358,7 +379,9 @@
     if (!S.d) { root.appendChild(el("div", "empty", S.err ? "数据暂时无法加载，稍后自动重试。" : "loading…")); return; }
     ({ report: renderReport, metrics: renderMetrics, methods: renderMethods })[S.view](root);
     const live = S.d.runs.some((r) => r.mode === "live");
-    $("nav-status").innerHTML = `<span class="dot ${live ? "live" : ""}"></span>${live ? "live" : "idle"} · ${stamp(S.d.exported_at).slice(5)}`;
+    $("nav-status").innerHTML = `${S.d.private ? '<span class="badge">PRIVATE</span>' : ""}<span class="dot ${live ? "live" : ""}"></span>${live ? "live" : "idle"} · ${stamp(S.d.exported_at).slice(5)}`;
+    if (!PUBLIC) document.querySelector(".kicker").setAttribute("href", "https://dreamax.pages.dev/train/qwen35-4b/");
+    if (S.d.private) document.querySelector(".foot span").textContent = "本地完整版：含题目 ID、真实数据集名与完整配方，勿外传。公开版：dreamax.pages.dev/train/qwen35-4b/";
     $("foot-updated").textContent = `数据导出 ${stamp(S.d.exported_at)} · 发布 ${stamp(S.d.published_at)}`;
   }
   async function poll() {
@@ -369,5 +392,6 @@
   window.addEventListener("hashchange", route);
   let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => draws.forEach((d) => d()), 120); });
   $("theme-toggle").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = t; localStorage.setItem("dmx-theme", t); render(); };
-  route(); poll(); setInterval(poll, POLL_MS);
+  const loop = async () => { await poll(); setTimeout(loop, PUBLIC ? 120000 : 15000); };
+  route(); loop();
 })();

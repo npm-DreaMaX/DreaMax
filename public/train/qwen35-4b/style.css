@@ -160,3 +160,15 @@ dl.glossary dd { margin: 0; color: var(--ink-2); }
 .modal-stats { display: flex; gap: 22px; margin: 10px 0; color: var(--ink-2); flex-wrap: wrap; }
 .empty { border: 1px dashed var(--rule); padding: 60px; text-align: center; color: var(--ink-3); margin-top: 40px; font-style: italic; }
 footer.foot { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; color: var(--ink-3); padding: 26px 28px 40px; border-top: 1px solid var(--rule); }
+
+/* private-only pieces (local dashboard) */
+.badge { font: 600 10.5px/1 var(--sans); letter-spacing: .08em; color: var(--bg); background: var(--accent); padding: 3px 6px; border-radius: 3px; margin-right: 10px; }
+.notice { display: flex; gap: 10px; align-items: baseline; border-left: 3px solid var(--warn); background: var(--surface-2); padding: 7px 12px; margin: 14px 0 0; font: 13px/1.5 var(--sans); }
+.notice .ic { width: 15px; height: 15px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: var(--warn); color: #0b0b0b; flex: none; transform: translateY(2px); }
+.notice .ic.crit { background: var(--crit); color: #fff; }
+.feed { max-height: 330px; overflow: auto; font: 12px/1.55 var(--mono); }
+.feed div { display: flex; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.feed .t { color: var(--ink-3); white-space: nowrap; } .feed .accepted { color: var(--good-text); } .feed .rejected { color: var(--ink-3); } .feed .eval { color: var(--s1); }
+.bar { display: inline-block; height: 5px; border-radius: 3px; background: var(--ink-2); vertical-align: middle; margin-left: 6px; }
+table.recipe td { white-space: normal; text-align: left !important; vertical-align: top; font-size: 13.5px; }
+table.recipe td:first-child { width: 150px; font-weight: 600; white-space: nowrap; }
