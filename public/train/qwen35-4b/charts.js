@@ -68,6 +68,7 @@
     svg.appendChild(svgEl("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: axis }));
     let xt = niceTicks(x0, x1, Math.max(2, Math.floor((W - L - R) / 80)));
     if (opt.integerX) { xt = [...new Set(xt.map(Math.round))].filter((t) => t >= x0 - 1e-9 && t <= x1 + 1e-9); if (!xt.length) xt = [Math.round(x0)]; }
+    if (opt.xTicks) xt = opt.xTicks;                                    // explicit tick positions (categorical axes)
     const seenX = new Set();
     for (const t of xt) {
       const lab = (opt.xFmt || String)(t); if (seenX.has(lab)) continue; seenX.add(lab);

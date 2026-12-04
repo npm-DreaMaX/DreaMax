@@ -8,6 +8,7 @@
   const DATA_URL = new URLSearchParams(location.search).get("data") ||
     (PUBLIC ? "https://raw.githubusercontent.com/npm-DreaMaX/train-dashboard-data/main/qwen35-4b/data.json" : "data/full.json");
   const $ = (id) => document.getElementById(id);
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const S = { d: null, view: "report", group: null, q: "", err: null,
@@ -70,7 +71,15 @@
   const xFmt = () => (S.prefs.xMode === "time" ? (v) => v.toFixed(1) + "h" : (v) => String(Math.round(v)));
   const evalsOf = (runKey) => S.d.evals.filter((e) => e.run === runKey);
   const baseEval = () => S.d.evals.find((e) => e.run === "base");
-  const initEval = () => { const s = evalsOf("sft-v1"); return s.length ? s.reduce((b, e) => ((e.metrics["pass@1"] ?? -1) > (b.metrics["pass@1"] ?? -1) ? e : b)) : null; };
+  const initEval = () => {
+    const k = S.d.checkpoints && S.d.checkpoints.init, hit = k && S.d.evals.find((e) => e.key === k);
+    if (hit) return hit;
+    const s = evalsOf("sft-v1"); return s.length ? s.reduce((b, e) => ((e.metrics["pass@1"] ?? -1) > (b.metrics["pass@1"] ?? -1) ? e : b)) : null;
+  };
+  const evalByKey = (k) => (S.d.evals || []).find((e) => e.key === k);
+  const ciOf = (e, k, nk) => (e.metrics["ci/" + k] || (nk ? wilson(e.metrics[k], e.metrics[nk]) : [null, null]));
+  const dpt = (v) => (v == null ? "—" : sgn(v) + " pt");
+  const dci = (c) => (c ? `<span class="ci">[${sgn(c[0])}, ${sgn(c[1])}]</span>` : "");
   const wilson = (p, n) => { if (p == null || !n) return [null, null]; const z = 1.96, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d; return [Math.max(0, c - h), Math.min(1, c + h)]; };
 
   async function load() {
@@ -138,13 +147,13 @@
     const txt = `我们在真实的容器化软件工程与终端任务上对 4B 参数模型进行两阶段后训练。第一阶段用更强教师模型在同一智能体框架下产生的、经测试验证通过的轨迹做蒸馏 SFT：
       held-out 开发集的 pass@1 从基座的 <b>${pp(b?.metrics["pass@1"])}%</b> 提升到 <b>${pp(i?.metrics["pass@1"])}%</b>（SFT step ${i?.step ?? "—"}），pass@4 从 ${pp(b?.metrics["pass@4"])}% 到 ${pp(i?.metrics["pass@4"])}%。
       第二阶段从该检查点出发，以可执行测试作为唯一奖励进行组相对策略梯度 RL（长上下文、上百轮交互）。目前 RL 已完成 <b>${rl?.step.last ?? 0}</b> 次参数更新，训练分布上的平均通过率为 ${rew == null ? "—" : pp(rew) + "%"}；
-      ${lastRl ? `最近一次 held-out 评测（update ${lastRl.step}）pass@1 为 <b>${pp(lastRl.metrics["pass@1"])}%</b>，相对 SFT 初始化 ${sgn(lastRl.metrics["pass@1"] - (i?.metrics["pass@1"] ?? 0))} pt。` : "首次 held-out 评测在第 10 次更新后进行。"}
+      ${lastRl ? `最近一次 held-out 评测（update ${lastRl.step}）pass@1 为 <b>${pp(lastRl.metrics["pass@1"])}%</b>，与 SFT 初始化在同一批题上的配对差为 ${dpt(lastRl.metrics.paired?.d1 ?? (lastRl.metrics["pass@1"] - (i?.metrics["pass@1"] ?? 0)))}${lastRl.metrics.paired?.["ci/d1"] ? `（95% CI ${sgn(lastRl.metrics.paired["ci/d1"][0])} ~ ${sgn(lastRl.metrics.paired["ci/d1"][1])}）` : ""}。` : "首次 held-out 评测在第 10 次更新后进行。"}
       本页数据直接来自训练日志，自动更新。`;
     const d1 = best && b ? best.metrics["pass@1"] - b.metrics["pass@1"] : null;
     a.innerHTML = `<div><div class="label">Abstract</div><p>${txt}</p></div>
       <div class="tiles">
         <div class="tile"><div class="k">Held-out pass@1 · 最佳</div><div class="v num">${pp(best?.metrics["pass@1"])}%</div><div class="d"><span class="${d1 >= 0 ? "up" : "down"}">${d1 >= 0 ? "▲" : "▼"} ${sgn(d1)} pt</span> vs 基座 · ${esc(best?.model || "")}</div></div>
-        <div class="tile"><div class="k">Held-out pass@4 · 同一模型</div><div class="v num">${pp(best?.metrics["pass@4"])}%</div><div class="d">基座 ${pp(b?.metrics["pass@4"])}%</div></div>
+        <div class="tile"><div class="k">Held-out pass@2 · 同一模型</div><div class="v num">${pp(best?.metrics["pass@2"])}%</div><div class="d">基座 ${pp(b?.metrics["pass@2"])}% · 各行可比</div></div>
         <div class="tile"><div class="k">RL 参数更新</div><div class="v num">${rl?.step.last ?? 0}</div><div class="d">已运行 ${dur(rl?.start ? (rl.end || Date.now() / 1000) - rl.start : null)}</div></div>
         <div class="tile"><div class="k">累计训练 token</div><div class="v num">${fmt(tokens, "compact")}</div><div class="d">SFT ${fmt(sft?.totals.tokens_cum, "compact")} · RL ${fmt(rl?.totals.tokens_cum, "compact")}</div></div>
       </div>`;
@@ -187,41 +196,43 @@
   }
 
   function evalSection(root) {
-    const s = sec(root, "2", "Held-out 评测" + (S.d.eval_set ? ` <span class="muted">· ${esc(S.d.eval_set)}</span>` : ""), "开发集中的题目不参与任何训练；每题独立采样 4 次（温度 1.0），报告 pass@1（全部采样的平均通过率）与 pass@4（至少一次通过的题目比例）。最终测试集只在全部训练结束后评测一次，不在此页展示。");
+    const s = sec(root, "2", "Held-out 评测" + (S.d.eval_set ? ` <span class="muted">· ${esc(S.d.eval_set)}</span>` : ""), "开发集中的题目不参与任何训练（温度 1.0）。基座与 SFT 验收每题采样 4 次；RL 期间为节省时间每题采样 2 次。pass@k 按题用无偏估计计算后取平均，因此各行的 pass@1 与 pass@2 可以直接比较，pass@4 只有 4 次采样的行才有。最终测试集只在全部训练结束后评测一次，不在此页展示。<a href=\"#checkpoints\">全部检查点 →</a>");
     const b = baseEval(), init = initEval(), rows = S.d.evals;
-    const cols = [["pass@1", "pass@1"], ["pass@4", "pass@4"], ["pass@1/swe", "SWE"], ["pass@1/term-a", "Term-A"], ["pass@1/term-b", "Term-B"]];
+    const cols = [["pass@1", "pass@1"], ["pass@2", "pass@2"], ["pass@4", "pass@4"], ["pass@1/swe", "SWE"], ["pass@1/term-a", "Term-A"], ["pass@1/term-b", "Term-B"]];
     const best = Object.fromEntries(cols.map(([k]) => [k, Math.max(...rows.map((e) => e.metrics[k] ?? -1))]));
     const stage = (e) => (e.run === "base" ? "—" : e.run === "sft-v1" ? "SFT" : "RL");
     tabNo++;
     const tw = el("div", "table-wrap");
     const body = (list) => list.map((e) => {
-      const [lo, hi] = wilson(e.metrics["pass@1"], e.metrics.n);
-      return `<tr class="${e === init ? "sel" : ""}"><td>${esc(e.run === "rl-v1" ? `RL update ${e.step}` : e.model === "base" ? "Qwen3.5-4B 基座" : e.model)}</td><td>${stage(e)}</td>
+      const [lo, hi] = ciOf(e, "pass@1", "n"), pr = e.metrics.paired;
+      return `<tr class="${e === init ? "sel" : ""}"><td>${esc(e.run === "rl-v1" ? `RL update ${e.step}` : e.model === "base" ? "Qwen3.5-4B 基座" : e.model)}</td><td>${stage(e)}</td><td>×${e.metrics.k ?? "—"}</td>
         ${cols.map(([k], j) => `<td class="${e.metrics[k] === best[k] && rows.length > 1 ? "best" : ""}">${pp(e.metrics[k])}${j === 0 && lo != null ? `<span class="ci">[${pp(lo)}, ${pp(hi)}]</span>` : ""}</td>`).join("")}
+        <td>${pr ? dpt(pr.d1) + dci(pr["ci/d1"]) : "—"}</td><td>${pr ? `<span class="up">${pr.up}↑</span> <span class="down">${pr.down}↓</span>` : "—"}</td>
         <td>${e.metrics.entropy == null ? "—" : e.metrics.entropy.toFixed(3)}</td><td>${e.metrics.n ?? "—"}</td></tr>`;
     }).join("");
-    tw.innerHTML = `<table class="paper"><thead><tr><th>模型</th><th>阶段</th><th>pass@1 [95% CI]</th><th>pass@4</th><th>${eLabel("swe", "SWE")}</th><th>${eLabel("term-a", "Term-A")}</th><th>${eLabel("term-b", "Term-B")}</th><th>熵</th><th>有效采样</th></tr></thead><tbody>
+    const nc = 13;
+    tw.innerHTML = `<table class="paper"><thead><tr><th>模型</th><th>阶段</th><th>采样/题</th><th>pass@1 [95% CI]</th><th>pass@2</th><th>pass@4</th><th>${eLabel("swe", "SWE")}</th><th>${eLabel("term-a", "Term-A")}</th><th>${eLabel("term-b", "Term-B")}</th><th>Δ pass@1（配对）</th><th>题数 ↑/↓</th><th>熵</th><th>有效会话</th></tr></thead><tbody>
       ${body(rows.filter((e) => e.run !== "rl-v1"))}
-      ${evalsOf("rl-v1").length ? `<tr class="grp"><td colspan="9">RL v1（从 ● 行初始化）</td></tr>${body(evalsOf("rl-v1"))}` : `<tr class="grp"><td colspan="9">RL v1：首次评测在第 10 次更新后</td></tr>`}
+      ${evalsOf("rl-v1").length ? `<tr class="grp"><td colspan="${nc}">RL v1（从 ● 行初始化；Δ 相对 ● 行）</td></tr>${body(evalsOf("rl-v1"))}` : `<tr class="grp"><td colspan="${nc}">RL v1：首次评测在第 10 次更新后</td></tr>`}
       </tbody></table>`;
     s.appendChild(tw);
-    s.appendChild(el("p", "caption", `<b>Table ${tabNo}.</b>开发集结果（%）。领域列为该领域的 pass@1。区间为按采样计算的 Wilson 95% 区间；同一题目的 4 次采样并不独立，真实不确定性更大，因此差值小于约 5 pt 时应谨慎解读。每列最优值加粗；● 标记被选作 RL 初始化的检查点（pass@1 上升、pass@4 不降且熵未坍缩）。`));
+    s.appendChild(el("p", "caption", `<b>Table ${tabNo}.</b>开发集结果（%）。pass@k 为每题无偏估计 1 − C(n−c, k)/C(n, k) 的平均（n 为该题有效采样数，c 为通过数）；领域列为该领域的 pass@1；“—”表示采样数不足以估计。pass@1 的区间是按题自助法（bootstrap）的 95% CI。Δ 为与参照模型在同一批题上的逐题配对差（SFT 行对基座，RL 行对 ● 初始化），括号内为其 95% CI，区间跨过 0 即与参照没有可分辨的差异；“题数 ↑/↓”为逐题通过率上升 / 下降的题数。每列最优值加粗；● 标记被选作 RL 初始化的检查点（pass@1 上升、pass@4 不降且熵未坍缩）。`));
 
     // Figure: held-out metrics along RL, starting from the init checkpoint (update 0)
     const rlE = evalsOf("rl-v1");
     const pts = init ? [{ step: 0, metrics: init.metrics }, ...rlE] : rlE;
     const specs = [["pass@1", "pass@1 · 全部", "pass@1", "pct"], ["pass@1/swe", "pass@1 · " + eLabel("swe", "SWE"), "pass@1/swe", "pct"], ["pass@1/term-a", "pass@1 · " + eLabel("term-a", "Term-A"), "pass@1/term-a", "pct"],
-      ["pass@1/term-b", "pass@1 · " + eLabel("term-b", "Term-B"), "pass@1/term-b", "pct"], ["pass@4", "pass@4 · 全部", "pass@4", "pct"], ["entropy", "采样熵", "entropy", "num"]];
+      ["pass@1/term-b", "pass@1 · " + eLabel("term-b", "Term-B"), "pass@1/term-b", "pct"], ["pass@2", "pass@2 · 全部", "pass@2", "pct"], ["entropy", "采样熵", "entropy", "num"]];
     const panels = specs.map(([k, title, , kind], i) => {
       const nk = k === "pass@1" ? "n" : k.startsWith("pass@1/") ? "n/" + k.split("/")[1] : null;
-      const ci = pts.map((e) => (nk ? wilson(e.metrics[k], e.metrics[nk]) : [null, null]));
+      const ci = pts.map((e) => ciOf(e, k, nk));
       const refs = b && b.metrics[k] != null ? [{ y: b.metrics[k], label: `基座 ${kind === "pct" ? pp(b.metrics[k]) + "%" : b.metrics[k].toFixed(3)}` }] : [];
       const mk = (host, height) => Charts.line(host, { series: [{ name: "RL v1", color: runColor("rl"), x: pts.map((e) => e.step), y: pts.map((e) => e.metrics[k] ?? null), lo: ci.map((c) => c[0]), hi: ci.map((c) => c[1]) }],
         xMode: "eval" + (height ? "-modal" : ""), integerX: true, refs, xMin: -0.4, xMax: Math.max(10, ...pts.map((e) => e.step)), fmt: (v) => fmt(v, kind), xFmt: (v) => String(Math.round(v)), xLabel: "update", height: height || 170, sparseNote: false });
       const last = pts[pts.length - 1];
       return panel(title, letter(i), last ? fmt(last.metrics[k], kind) : "", i === 0 ? "update 0 = SFT 初始化；竖线为 95% 区间" : "", (h) => mk(h), () => openModal(title, "held-out 开发集 · 沿 RL 更新", pts.map((e) => e.metrics[k]), kind, (h) => mk(h, 420)));
     });
-    figure(s, panels, `沿 RL 更新的 held-out 指标。update 0 为 SFT 初始化检查点，虚线为基座模型。每 10 次更新评测一次${rlE.length ? "" : "，当前只有初始化点"}。`);
+    figure(s, panels, `沿 RL 更新的 held-out 指标。update 0 为 SFT 初始化检查点，虚线为基座模型。每 10 次更新评测一次${rlE.length ? "" : "，当前只有初始化点"}。全部与领域 pass@1、pass@2 的竖线为按题自助法 95% CI（领域列为 Wilson 近似）；单次评测约 110 个会话，±9 pt 以内的波动不可分辨，看趋势需要多个评测点。`);
   }
 
   function rlSection(root) {
@@ -299,6 +310,113 @@
     titleBlock(root); abstract(root); runsSection(root); evalSection(root); rlSection(root); samplerLive(root); sftSection(root);
   }
 
+  // ------------------------------------------------------------------ checkpoints
+  const ROLE = { rl_init: ["RL 初始化", "r-init"], best: ["held-out 最佳", "r-best"], latest: ["最新", "r-latest"],
+    gate_pass: ["闸门通过", "r-pass"], gate_fail: ["闸门未通过", "r-fail"], reference: ["参照", "r-ref"] };
+  const STAGE = { base: "基座", sft: "SFT", rl: "RL" };
+  const ckName = (i) => (i.stage === "base" ? "Qwen3.5-4B 基座" : `${STAGE[i.stage]} ${i.stage === "rl" ? "update" : "step"} ${i.step}`);
+  const ckShort = (i) => (i.stage === "base" ? "基座" : `${i.stage === "rl" ? "R" : "S"}${i.step}`);
+  const gb = (a) => (a && a.gb != null ? a.gb.toFixed(1) + " GB" : "—");
+  function renderCheckpoints(root) {
+    figNo = 0; tabNo = 0;
+    const ck = S.d.checkpoints;
+    root.appendChild(el("div", "titleblock", `<h1>Checkpoints</h1><div class="byline"><span>所有保存的模型检查点：保存时间、训练进度、产物与 held-out 结果</span><span>数据更新于 ${stamp(S.d.exported_at)}</span></div>`));
+    if (!ck || !ck.items) { root.appendChild(el("div", "empty", "暂无检查点数据")); return; }
+    const items = ck.items, ev = (i) => (i.eval_key ? evalByKey(i.eval_key) : null);
+    const evald = items.filter((i) => ev(i)), init = items.find((i) => i.roles.includes("rl_init"));
+    const best = items.find((i) => i.roles.includes("best")), latest = items.find((i) => i.roles.includes("latest"));
+    const resum = [...items].reverse().find((i) => i.stage === "rl" && i.artifacts.megatron);
+    const disk = items.reduce((a, i) => a + Object.values(i.artifacts || {}).reduce((b, x) => b + (x && x.gb ? x.gb : 0), 0), 0);
+    const bm = best && ev(best), bpr = bm && bm.metrics.paired;
+    const t = el("div", "abstract ck-head");
+    t.innerHTML = `<div><div class="label">Summary</div><p>SFT 每个保存点都同时保留 HF 导出（可直接评测、部署）与 Megatron 检查点（含优化器状态，可续训）。RL 每 10 次更新保存一次并在开发集上评测；Megatron 检查点每个约 ${gb(resum?.artifacts.megatron).replace(" GB", "")} GB，只保留最新 ${ck.retention?.rl ?? 2} 个，更早的只留 HF 导出，可评测但不能续训。RL 续训时同时恢复课程状态。<br><br>
+      模型之间的比较一律用同一批题上的<b>逐题配对差</b>：SFT 检查点对基座，RL 检查点对 RL 初始化（${init ? esc(ckName(init)) : "—"}）。单次评测约 110–220 个会话，配对差的 95% 区间约 ±9–10 pt；区间跨过 0 表示与参照还不可分辨。</p></div>
+      <div class="tiles">
+        <div class="tile"><div class="k">检查点</div><div class="v num">${items.length - 1}</div><div class="d">其中 ${evald.length - 1} 个已评测 · 另有基座参照</div></div>
+        <div class="tile"><div class="k">held-out 最佳 · pass@1</div><div class="v num">${pp(bm?.metrics["pass@1"])}%</div><div class="d">${best ? esc(ckName(best)) : "—"}${bpr ? ` · 配对 ${dpt(bpr.d1)}` : ""}</div></div>
+        <div class="tile"><div class="k">最新可续训</div><div class="v num">${resum ? ckShort(resum) : "—"}</div><div class="d">${resum ? `保存于 ${stamp(resum.saved_at)}` : "暂无"}${latest && latest !== resum ? ` · 最新 ${ckShort(latest)}` : ""}</div></div>
+        <div class="tile"><div class="k">磁盘占用</div><div class="v num">${disk >= 1000 ? (disk / 1000).toFixed(2) + " TB" : disk.toFixed(0) + " GB"}</div><div class="d">HF 导出 + Megatron + 初始化转换</div></div>
+      </div>`;
+    root.appendChild(t);
+
+    // ---- Table C1: inventory
+    const s1 = sec(root, "1", "检查点清单", "按训练阶段排列。训练进度为保存时的累计训练 token 与距该阶段开始的墙钟时间；RL 另列累计进入梯度的题组数。");
+    tabNo++;
+    const row = (i) => {
+      const e = ev(i), m = e ? e.metrics : null, pr = m && m.paired, ci = m ? ciOf(e, "pass@1", "n") : [null, null], a = i.artifacts || {};
+      const pg = i.progress || {}, prog = i.stage === "base" ? "—" : [pg.groups != null ? fmt(pg.groups, "int") + " 组" : null, pg.tokens ? fmt(pg.tokens, "compact") + " tok" : null, pg.hours != null ? pg.hours.toFixed(1) + " h" : null].filter(Boolean).join(" · ") || "—";
+      const meg = i.stage === "base" ? "—" : a.megatron ? `${gb(a.megatron)} <span class="ok-t">可续训</span>` : `<span class="muted">已清理</span>`;
+      const roles = i.roles.map((r) => (ROLE[r] ? `<span class="role ${ROLE[r][1]}">${ROLE[r][0]}</span>` : "")).join("");
+      return `<tr class="${i.roles.includes("rl_init") ? "sel" : ""}"><td class="ckname">${esc(ckName(i))}${roles ? `<div>${roles}</div>` : ""}</td><td>${i.saved_at ? stamp(i.saved_at) : "—"}</td><td>${prog}</td>
+        <td>${m ? pp(m["pass@1"]) + (ci[0] != null ? `<span class="ci">[${pp(ci[0])}, ${pp(ci[1])}]</span>` : "") : '<span class="muted">未评测</span>'}</td>
+        <td>${m ? pp(m["pass@2"]) : "—"}</td><td>${m ? pp(m["pass@4"]) : "—"}</td>
+        <td>${pr ? dpt(pr.d1) + dci(pr["ci/d1"]) : "—"}</td><td>${pr ? `<span class="up">${pr.up}↑</span> <span class="down">${pr.down}↓</span> <span class="muted">${pr.same}=</span>` : "—"}</td>
+        <td>${i.stage === "base" ? "—" : gb(a.hf)}</td><td>${meg}</td></tr>`;
+    };
+    const tw = el("div", "table-wrap"), nc = 10;
+    const grp = (st, title) => { const l = items.filter((i) => i.stage === st); return l.length ? `<tr class="grp"><td colspan="${nc}">${title}</td></tr>` + l.map(row).join("") : ""; };
+    tw.innerHTML = `<table class="paper ck"><thead><tr><th>检查点</th><th>保存时间</th><th>训练进度</th><th>pass@1 [95% CI]</th><th>pass@2</th><th>pass@4</th><th>Δ pass@1（配对）</th><th>题数 ↑/↓/=</th><th>HF 导出</th><th>Megatron</th></tr></thead><tbody>
+      ${grp("base", "参照")}${grp("sft", "SFT v1 · Δ 相对基座")}${grp("rl", `RL v1 · Δ 相对 ${init ? esc(ckName(init)) : "初始化"}`)}</tbody></table>`;
+    s1.appendChild(tw);
+    s1.appendChild(el("p", "caption", `<b>Table C${tabNo}.</b>检查点清单（held-out 指标单位为 %）。pass@k 为按题无偏估计；“—”表示采样数不足（RL 期间每题 2 次，没有 pass@4）。● 为 RL 初始化。SFT 检查点只有经过验收闸门的才评测；RL 检查点每 10 次更新评测一次。“已清理”表示该 RL 保存点的 Megatron 检查点已按保留策略删除，HF 导出仍在。`));
+
+    // ---- Figure: held-out across checkpoints + paired deltas
+    const s2 = sec(root, "2", "检查点之间的比较", "");
+    const seq = evald, xi = new Map(seq.map((i, j) => [i.id, j])), lab = seq.map(ckShort);
+    const byStage = (st) => seq.filter((i) => i.stage === st);
+    const mkSeries = (k) => ["base", "sft", "rl"].map((st, j) => { const l = byStage(st); return { name: STAGE[st], color: Charts.palette()[[2, 0, 1][j]], x: l.map((i) => xi.get(i.id)), y: l.map((i) => ev(i).metrics[k] ?? null), lo: l.map((i) => ciOf(ev(i), k, k === "pass@1" ? "n" : null)[0]), hi: l.map((i) => ciOf(ev(i), k, k === "pass@1" ? "n" : null)[1]) }; }).filter((x) => x.x.length);
+    const lineAcross = (k, title, i, d) => {
+      const mk = (host, height) => Charts.line(host, { series: mkSeries(k), xMode: "ck" + (height ? "-modal" : ""), integerX: true, xMin: -0.4, xMax: seq.length - 0.6, xTicks: seq.map((_, j) => j), fmt: (v) => fmt(v, "pct"), xFmt: (v) => lab[Math.round(v)] ?? "", xLabel: "检查点", height: height || 190, sparseNote: false });
+      return panel(title, letter(i), "", d, (h) => mk(h), () => openModal(title, d, seq.map((c) => ev(c).metrics[k]), "pct", (h) => mk(h, 420)));
+    };
+    const rlck = byStage("rl"), rx = rlck.map((i) => i.step);
+    const dPanel = (key, title, i, d) => {
+      const P = (c) => ev(c).metrics.paired || {};
+      const mk = (host, height) => Charts.line(host, { series: [{ name: "Δ vs 初始化", color: runColor("rl"), x: rx, y: rlck.map((c) => P(c)[key] ?? null), lo: rlck.map((c) => (P(c)["ci/" + key] || [])[0] ?? null), hi: rlck.map((c) => (P(c)["ci/" + key] || [])[1] ?? null) }],
+        refs: [{ y: 0, label: "= 初始化" }], xMode: "ckrl" + (height ? "-modal" : ""), integerX: true, xMin: 0, xMax: Math.max(10, ...rx), fmt: (v) => sgn(v) + " pt", xFmt: (v) => String(Math.round(v)), xLabel: "update", height: height || 190, sparseNote: false });
+      return panel(title, letter(i), "", d, (h) => mk(h), () => openModal(title, d, rlck.map((c) => P(c)[key]), "num", (h) => mk(h, 420)));
+    };
+    const udPanel = (i) => {
+      const P = (c) => ev(c).metrics.paired || {};
+      const mk = (host, height) => Charts.line(host, { series: [{ name: "变好", color: css("--good"), x: rx, y: rlck.map((c) => P(c).up ?? null) }, { name: "变差", color: css("--crit"), x: rx, y: rlck.map((c) => P(c).down ?? null) }],
+        xMode: "ckrl" + (height ? "-modal" : ""), integerX: true, xMin: 0, xMax: Math.max(10, ...rx), yMin: 0, fmt: (v) => String(Math.round(v)), xFmt: (v) => String(Math.round(v)), xLabel: "update", height: height || 190, sparseNote: false });
+      return panel("逐题变化的题数", letter(i), "", "相对初始化，逐题通过率上升 / 下降的题数", (h) => mk(h), () => openModal("逐题变化的题数", "", [], "int", (h) => mk(h, 420)));
+    };
+    figure(s2, [
+      lineAcross("pass@1", "pass@1 · 各检查点", 0, "竖线为按题自助法 95% CI"),
+      lineAcross("pass@2", "pass@2 · 各检查点", 1, "×2 与 ×4 采样的评测在 k = 2 上可比"),
+      dPanel("d1", "RL：Δ pass@1（配对）", 2, "同一批题上相对 RL 初始化的逐题差"),
+      dPanel("d2", "RL：Δ pass@2（配对）", 3, "同上，pass@2"),
+      udPanel(4),
+    ], "检查点之间的比较。(a, b) 横轴按保存顺序排列（S = SFT step，R = RL update），颜色区分阶段；(c, d) RL 检查点相对其初始化的逐题配对差，虚线为 0，区间跨过 0 即尚不可分辨；(e) 配对差的符号分解——净变化小但两边题数都多，说明策略在变而评测噪声大。");
+
+    // ---- private: task-level matrix
+    const mx = ck.matrix;
+    if (S.d.private && mx && mx.rows && mx.rows.length) {
+      const s3 = sec(root, "3", "逐题结果 <span class=\"muted\">· 仅本地</span>", "每格为该题在该检查点的通过数 / 有效采样数，颜色深浅为通过率。行按领域分组、组内按 RL 初始化的通过率排序；最后一列为最新 RL 评测相对初始化的变化。");
+      const cols = mx.cols, ci0 = cols.indexOf(ck.init), cl = cols.length - 1;
+      const head = cols.map((c) => { const it = items.find((i) => i.eval_key === c); return `<th>${it ? ckShort(it) : esc(c)}</th>`; }).join("");
+      let lastD = null;
+      const body = mx.rows.map((r) => {
+        const sep = r.d !== lastD ? `<tr class="grp"><td colspan="${cols.length + 2}">${esc(eLabel(r.d, r.d))}</td></tr>` : ""; lastD = r.d;
+        const cell = (v) => (v ? `<td class="hm" style="--f:${(100 * v[0] / v[1]).toFixed(0)}%">${v[0]}/${v[1]}</td>` : `<td class="hm na">·</td>`);
+        const fr = (v) => (v && v[1] ? v[0] / v[1] : null), a = fr(r.v[ci0]), b = cl > ci0 ? fr(r.v[cl]) : null;
+        const dd = a != null && b != null ? b - a : null;
+        return sep + `<tr><td class="mono small uid" title="${esc(r.uid)}">${esc(r.uid)}</td>${r.v.map(cell).join("")}<td class="${dd > 0 ? "up" : dd < 0 ? "down" : "muted"}">${dd == null ? "—" : dd === 0 ? "=" : sgn(dd, 0)}</td></tr>`;
+      }).join("");
+      const tw3 = el("div", "table-wrap");
+      tw3.innerHTML = `<table class="paper heat"><thead><tr><th>题目</th>${head}<th>Δ</th></tr></thead><tbody>${body}</tbody></table>`;
+      s3.appendChild(tw3);
+      const paths = items.flatMap((i) => Object.entries(i.artifacts || {}).filter(([, a]) => a && a.path).map(([k, a]) => [ckName(i), k, a.path, a.gb]));
+      if (paths.length) {
+        const s4 = sec(root, "4", "产物路径 <span class=\"muted\">· 仅本地</span>", "");
+        const tw4 = el("div", "table-wrap");
+        tw4.innerHTML = `<table class="paper paths"><thead><tr><th>检查点</th><th>产物</th><th>路径</th><th>大小</th></tr></thead><tbody>${paths.map(([n, k, p, g]) => `<tr><td>${esc(n)}</td><td>${esc({ hf: "HF 导出", megatron: "Megatron", curriculum: "课程状态", init_torch_dist: "RL 初始化 torch_dist" }[k] || k)}</td><td class="mono small">${esc(p)}</td><td>${g != null ? g.toFixed(1) + " GB" : "—"}</td></tr>`).join("")}</tbody></table>`;
+        s4.appendChild(tw4);
+      }
+    }
+  }
+
   // ------------------------------------------------------------------ all-metrics explorer
   function renderMetrics(root) {
     const all = [];
@@ -351,7 +469,7 @@
       <li><b>自适应课程：</b>根据每题的历史通过率，把题目在“活跃 / 已掌握 / 过难”之间迁移，并持续引入未见过的题，使采样预算集中在当前模型可学习的区间。</li>
       <li><b>长程预算：</b>上下文、单轮生成长度、交互轮数和墙钟时间都有上限，超出即截断并按失败计。</li></ul>
       <h2><span class="no">6</span>评测协议</h2>
-      <p>开发集由训练中从不出现的题目组成，覆盖与训练相同的领域。每题独立采样 4 次（温度 1.0），报告 pass@1 与 pass@4，并给出 95% 区间。RL 期间每 10 次更新评测一次，用于发现退化与选择检查点。最终的私有测试集只对最终模型评测一次，不参与任何决策。</p>
+      <p>开发集由训练中从不出现的题目组成，覆盖与训练相同的领域。SFT 验收每题独立采样 4 次，RL 期间每 10 次更新评测一次、每题采样 2 次（温度 1.0）。pass@k 按题用无偏估计计算后平均，所以采样次数不同的评测在 k ≤ 2 时可直接比较；区间用按题自助法估计，模型之间的比较用同一批题上的逐题配对差。评测用于发现退化与选择检查点；最终的私有测试集只对最终模型评测一次，不参与任何决策。</p>
       <h2><span class="no">7</span>稳定性监控</h2>
       <p>训练由一个监督进程全天候看护：出现 NaN、策略熵低于 0.1、训推概率差连续超过阈值、或一小时内全部会话都是基础设施失败时，自动停止训练并告警；梯度尖峰、屏蔽率升高、基础设施失败率超过 10%、held-out 指标连续低于初始化等情况触发告警。崩溃后从最近检查点自动恢复。</p>
       <div class="note">本页只公开聚合指标。题目身份、数据来源与规模、全部超参数、课程调度规则与工程实现均未公开。</div>
@@ -377,7 +495,7 @@
     const root = $("main"); draws.length = 0; root.querySelectorAll(".chart-host").forEach(Charts.dispose); root.innerHTML = "";
     document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.view === S.view));
     if (!S.d) { root.appendChild(el("div", "empty", S.err ? "数据暂时无法加载，稍后自动重试。" : "loading…")); return; }
-    ({ report: renderReport, metrics: renderMetrics, methods: renderMethods })[S.view](root);
+    ({ report: renderReport, checkpoints: renderCheckpoints, metrics: renderMetrics, methods: renderMethods })[S.view](root);
     const live = S.d.runs.some((r) => r.mode === "live");
     $("nav-status").innerHTML = `${S.d.private ? '<span class="badge">PRIVATE</span>' : ""}<span class="dot ${live ? "live" : ""}"></span>${live ? "live" : "idle"} · ${stamp(S.d.exported_at).slice(5)}`;
     if (!PUBLIC) document.querySelector(".kicker").setAttribute("href", "https://dreamax.pages.dev/train/qwen35-4b/");
@@ -388,7 +506,7 @@
     try { await load(); S.err = null; if (!(S.view === "metrics" && document.activeElement?.classList.contains("search")) && $("modal").classList.contains("hidden")) render(); }
     catch (e) { S.err = e; if (!S.d) render(); }
   }
-  function route() { const v = (location.hash.slice(1) || "report").split("/")[0]; S.view = ["report", "metrics", "methods"].includes(v) ? v : "report"; render(); window.scrollTo(0, 0); }
+  function route() { const v = (location.hash.slice(1) || "report").split("/")[0]; S.view = ["report", "checkpoints", "metrics", "methods"].includes(v) ? v : "report"; render(); window.scrollTo(0, 0); }
   window.addEventListener("hashchange", route);
   let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => draws.forEach((d) => d()), 120); });
   $("theme-toggle").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = t; localStorage.setItem("dmx-theme", t); render(); };

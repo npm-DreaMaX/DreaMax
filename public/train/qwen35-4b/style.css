@@ -172,3 +172,16 @@ footer.foot { display: flex; justify-content: space-between; gap: 16px; flex-wra
 .bar { display: inline-block; height: 5px; border-radius: 3px; background: var(--ink-2); vertical-align: middle; margin-left: 6px; }
 table.recipe td { white-space: normal; text-align: left !important; vertical-align: top; font-size: 13.5px; }
 table.recipe td:first-child { width: 150px; font-weight: 600; white-space: nowrap; }
+
+/* checkpoints */
+.ck-head { border-bottom: 1px solid var(--rule); }
+table.paper.ck td.ckname div { margin-top: 3px; }
+.role { display: inline-block; font: 600 10.5px/1 var(--sans); padding: 3px 6px; border-radius: 3px; margin: 1px 4px 1px 0; border: 1px solid var(--rule); color: var(--ink-2); }
+.role.r-init { border-color: var(--s2); color: var(--s2); } .role.r-best { border-color: var(--good); color: var(--good-text); }
+.role.r-latest { border-color: var(--s1); color: var(--s1); } .role.r-pass { color: var(--good-text); } .role.r-fail { color: var(--ink-3); }
+.ok-t { color: var(--good-text); font-size: 11.5px; margin-left: 4px; }
+table.heat { font-size: 12px; } table.heat td, table.heat th { padding: 3px 6px; text-align: center; }
+table.heat td.uid { text-align: left; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+table.heat td.hm { background: color-mix(in srgb, var(--s1) var(--f), transparent); font-family: var(--mono); font-size: 11px; }
+table.heat td.hm.na { background: none; color: var(--ink-3); }
+table.paths td { white-space: normal; word-break: break-all; }
