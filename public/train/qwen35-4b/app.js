@@ -38,29 +38,38 @@
   const pp = (v) => (v == null ? "—" : (100 * v).toFixed(1));
   const sgn = (v, digits = 1) => (v == null ? "" : (v >= 0 ? "+" : "−") + Math.abs(100 * v).toFixed(digits));
 
+  // Definitions follow the code that logs each metric. Two populations in RL: the COLLECTION WINDOW = every group that
+  // finished between two updates (including groups dropped for uniform reward), and the UPDATE BATCH = the
+  // reward-mixed groups actually used for the gradient.
   const DESC = {
-    "reward/avg@8": "每题 8 次 rollout 的平均通过率（训练分布上）",
-    "groups/all_fail": "8 次全失败的题组占比（无梯度）", "groups/mixed": "有成有败、参与训练的题组占比", "groups/all_pass": "8 次全通过的题组占比（无梯度）",
-    "groups/finished": "本步完成的题组数", "groups/trained": "奖励有差异、进入梯度的题组数",
-    "optim/entropy": "策略 token 熵；持续下降意味着探索在收缩", "optim/policy_loss": "策略梯度损失（token 均值）",
-    "optim/grad_norm": "裁剪前的全局梯度范数", "optim/train_infer_logprob_gap": "训练引擎与推理引擎对同一 token 的 |Δ log p|",
-    "optim/is_mask_rate": "重要性权重越界被屏蔽的 token 比例", "optim/policy_kl": "新旧策略间的近似 KL（仅监控，不进损失）",
-    "rollout/turns_mean": "每条轨迹的平均交互轮数", "rollout/turns_max": "本步最长轨迹的轮数",
-    "rollout/tokens_mean": "每条轨迹的平均总 token", "rollout/tokens_mean_success": "成功轨迹平均 token", "rollout/tokens_mean_failure": "失败轨迹平均 token",
-    "rollout/tokens_p90": "轨迹 token 的 90 分位", "rollout/response_tokens_mean": "模型生成 token 的平均数",
-    "rollout/truncated_ratio": "因长度 / 轮数预算被截断的轨迹比例", "rollout/repetition_frac": "检测到重复退化的轨迹比例",
-    "rollout/infra_error_rate": "沙箱 / 基础设施失败的会话比例（不计入奖励）", "rollout/policy_lag": "rollout 落后于当前策略的平均版本数",
-    "curriculum/active": "处于活跃采样区的题数", "curriculum/mastered": "已稳定掌握、降低采样的题数", "curriculum/hard": "暂时过难、降低采样的题数", "curriculum/seen": "累计被采样过的题数",
-    "system/step_time": "一次参数更新的墙钟时间", "system/rollout_time": "本步收集 rollout 的时间", "system/train_time": "本步训练（前向 + 反向 + 更新）时间",
-    "system/tokens_per_step": "每步参与训练的 token 数", "system/train_tokens_per_gpu_s": "训练吞吐（每 GPU 每秒 token）", "system/train_tflops": "训练算力利用（TFLOPS / GPU）",
+    "reward/avg@8": "收集窗口内全部完成题组的平均通过率（每题 8 次 rollout 的通过比例再取平均），含随后因奖励全同被丢弃的组。题目由自适应课程挑选，新题比例上调或已掌握的题降采样都会让它下降：它反映当前在练题目的难度，不是能力曲线，能力看 §2 held-out",
+    "groups/all_fail": "收集窗口内 8 次全失败的题组占比；优势为 0，被丢弃，不进梯度", "groups/mixed": "收集窗口内有成有败的题组占比；只有这类组产生梯度", "groups/all_pass": "收集窗口内 8 次全通过的题组占比；被丢弃，不进梯度",
+    "groups/finished": "两次更新之间收集完成的题组数（含被丢弃的）", "groups/mixed_count": "其中奖励有差异的题组数", "groups/trained": "本次更新实际使用的题组数（凑满固定数量才更新）",
+    "optim/entropy": "本次更新的训练 token 上策略分布的平均熵；批次题目组成变化也会让它波动，持续降到 0.1 以下才算坍缩",
+    "optim/policy_loss": "策略梯度替代损失（token 均值）。优势在组内零均值，损失的大小和正负不反映训练进度，只用来发现异常",
+    "optim/grad_norm": "裁剪前的全局梯度范数", "optim/train_infer_logprob_gap": "训练引擎与推理引擎对同一采样 token 的 |Δ log p| 均值；过大说明离策略校正不可靠",
+    "optim/is_mask_rate": "重要性权重越界、被屏蔽不参与梯度的 token 比例", "optim/policy_kl": "新旧策略间的近似 KL（仅监控，不进损失）",
+    "rollout/turns_mean": "更新批次中每条轨迹的模型发言（assistant 消息）次数，均值；只含有差异组，随题目组成变化", "rollout/turns_max": "更新批次中最长轨迹的模型发言次数",
+    "rollout/tokens_mean": "每条轨迹结束时的上下文 token 数（prompt + 模型输出 + 工具返回），更新批次均值",
+    "rollout/tokens_mean_success": "同上，只算奖励为 1 的轨迹。含工具返回，长不等于想得多；思考量见 §2.1", "rollout/tokens_mean_failure": "同上，只算奖励为 0 的轨迹",
+    "rollout/tokens_p90": "更新批次中轨迹上下文 token 的 90 分位", "rollout/response_tokens_mean": "每个训练样本 prompt 之后的 token 数（模型输出 + 工具返回）",
+    "rollout/truncated_ratio": "更新批次中被标记为截断（达到长度或轮数预算）的样本比例", "rollout/repetition_frac": "回复中检测到长重复片段的样本比例",
+    "rollout/infra_error_rate": "收集窗口内因沙箱 / 基础设施故障而没有奖励的会话比例；这些会话不计分、不训练", "rollout/policy_lag": "生成轨迹的策略比当前训练的策略落后的版本数（异步收集，均值）",
+    "curriculum/active": "处于正常采样状态的题数", "curriculum/mastered": "历史通过率高、已降采样的题数", "curriculum/hard": "历史通过率为 0、暂时降采样的题数", "curriculum/seen": "累计至少被采样过一次的题数",
+    "system/step_time": "两次参数更新之间的墙钟时间", "system/rollout_time": "为本次更新收集题组所用的时间（与上一次训练重叠）", "system/train_time": "前向 + 反向 + 参数更新的时间",
+    "system/tokens_per_step": "本次更新的训练 token 数（样本平均全长 × 样本数，估算）", "system/train_tokens_per_gpu_s": "训练吞吐（每 GPU 每秒 token）", "system/train_tflops": "训练算力利用（TFLOPS / GPU）",
     "system/prefix_cache_hit": "推理端前缀缓存命中率", "system/concurrent_sandboxes": "同时运行的沙箱会话数",
-    "sft/loss": "assistant token 上的交叉熵（token 均值）", "sft/grad_norm": "裁剪前的全局梯度范数", "sft/lr": "学习率（余弦退火）",
-    "sft/tokens_per_step": "每步训练 token 数", "sft/step_time": "每步墙钟时间", "sft/response_tokens_mean": "每条轨迹中被监督的 token 数", "sft/train_tflops": "训练算力利用",
+    "sft/loss": "assistant token 上的交叉熵（token 均值）", "sft/grad_norm": "裁剪前的全局梯度范数", "sft/lr": "学习率",
+    "sft/tokens_per_step": "每步样本全长之和（估算）", "sft/step_time": "每步墙钟时间", "sft/response_tokens_mean": "每条样本 prompt 之后的 token 数（含工具返回；损失只计 assistant token）", "sft/train_tflops": "训练算力利用",
+    "eval/pass@k": "held-out：每题无偏估计 1 − C(n−c, k)/C(n, k) 再对题取平均；n 为该题有效采样数，c 为通过数",
+    "eval/Δ（配对）": "held-out：同一批题上逐题通过率之差的平均（SFT 对基座，RL 对初始化），区间为按题自助法 95% CI",
+    "eval/思考字符": "held-out：每个会话中模型 reasoning 文本的字符数之和", "eval/生成 token": "held-out：模型自己输出的 token（不含 prompt 与工具返回）",
+    "eval/上下文 token": "held-out：会话结束时的全部上下文 token（prompt + 模型输出 + 工具返回）", "eval/同题比值": "held-out：只在参照模型和该模型都解出的题上，每题成功会话的均值之比，再取中位数；< 1 表示更短",
   };
   const DOMAINS = [["swe-py", "SWE · Python"], ["swe-multi", "SWE · 多语言"], ["term-a", "Terminal · A"], ["term-b", "Terminal · B"]];
   const dLabel = (alias) => (S.d && S.d.domain_labels && S.d.domain_labels[alias]) || (DOMAINS.find((d) => d[0] === alias) || [alias, alias])[1];
   const eLabel = (alias, dflt) => (S.d && S.d.eval_labels && S.d.eval_labels[alias]) || dflt;
-  const desc = (tag) => DESC[tag] || (tag.startsWith("reward/") ? "该领域的平均通过率" : tag.startsWith("mix/") ? "该领域在训练批次中的题组占比" : tag.startsWith("groups/hist/") ? "通过数为该值的题组数" : "");
+  const desc = (tag) => DESC[tag] || (tag.startsWith("reward/") ? "该领域在收集窗口内的平均通过率（口径同 avg@8，受课程影响）" : tag.startsWith("mix/") ? "本次更新所用题组中该领域的占比" : tag.startsWith("groups/hist/") ? "收集窗口内 8 次中恰好通过该次数的题组占比" : "");
 
   // ------------------------------------------------------------------ data access
   const run = (kind) => (S.d ? S.d.runs.find((r) => r.kind === kind) : null);
@@ -142,11 +151,11 @@
     const b = baseEval(), i = initEval(), rl = run("rl"), sft = run("sft");
     const rlE = evalsOf("rl-v1"), lastRl = rlE[rlE.length - 1];
     const best = [b, i, ...rlE].filter(Boolean).reduce((x, e) => ((e.metrics["pass@1"] ?? -1) > (x.metrics["pass@1"] ?? -1) ? e : x), b || i);
-    const rew = lastOf(ser(rl, "reward/avg@8")), tokens = (sft?.totals.tokens_cum || 0) + (rl?.totals.tokens_cum || 0);
+    const tokens = (sft?.totals.tokens_cum || 0) + (rl?.totals.tokens_cum || 0);
     const a = el("div", "abstract");
     const txt = `我们在真实的容器化软件工程与终端任务上对 4B 参数模型进行两阶段后训练。第一阶段用更强教师模型在同一智能体框架下产生的、经测试验证通过的轨迹做蒸馏 SFT：
       held-out 开发集的 pass@1 从基座的 <b>${pp(b?.metrics["pass@1"])}%</b> 提升到 <b>${pp(i?.metrics["pass@1"])}%</b>（SFT step ${i?.step ?? "—"}），pass@4 从 ${pp(b?.metrics["pass@4"])}% 到 ${pp(i?.metrics["pass@4"])}%。
-      第二阶段从该检查点出发，以可执行测试作为唯一奖励进行组相对策略梯度 RL（长上下文、上百轮交互）。目前 RL 已完成 <b>${rl?.step.last ?? 0}</b> 次参数更新，训练分布上的平均通过率为 ${rew == null ? "—" : pp(rew) + "%"}；
+      第二阶段从该检查点出发，以可执行测试作为唯一奖励进行组相对策略梯度 RL（长上下文、上百轮交互）。目前 RL 已完成 <b>${rl?.step.last ?? 0}</b> 次参数更新；
       ${lastRl ? `最近一次 held-out 评测（update ${lastRl.step}）pass@1 为 <b>${pp(lastRl.metrics["pass@1"])}%</b>，与 SFT 初始化在同一批题上的配对差为 ${dpt(lastRl.metrics.paired?.d1 ?? (lastRl.metrics["pass@1"] - (i?.metrics["pass@1"] ?? 0)))}${lastRl.metrics.paired?.["ci/d1"] ? `（95% CI ${sgn(lastRl.metrics.paired["ci/d1"][0])} ~ ${sgn(lastRl.metrics.paired["ci/d1"][1])}）` : ""}。` : "首次 held-out 评测在第 10 次更新后进行。"}
       本页数据直接来自训练日志，自动更新。`;
     const d1 = best && b ? best.metrics["pass@1"] - b.metrics["pass@1"] : null;
@@ -233,61 +242,105 @@
       return panel(title, letter(i), last ? fmt(last.metrics[k], kind) : "", i === 0 ? "update 0 = SFT 初始化；竖线为 95% 区间" : "", (h) => mk(h), () => openModal(title, "held-out 开发集 · 沿 RL 更新", pts.map((e) => e.metrics[k]), kind, (h) => mk(h, 420)));
     });
     figure(s, panels, `沿 RL 更新的 held-out 指标。update 0 为 SFT 初始化检查点，虚线为基座模型。每 10 次更新评测一次${rlE.length ? "" : "，当前只有初始化点"}。全部与领域 pass@1、pass@2 的竖线为按题自助法 95% CI（领域列为 Wilson 近似）；单次评测约 110 个会话，±9 pt 以内的波动不可分辨，看趋势需要多个评测点。`);
+    behaviourSection(s);
+  }
+
+  // Same held-out tasks: how each model works (turns, thinking, generated tokens), not only whether it passes.
+  function behaviourSection(s) {
+    const rows = S.d.evals.filter((e) => e.metrics.behaviour);
+    if (!rows.length) return;
+    sub(s, "2.1", "同题行为对比：思考量与交互轮数");
+    s.appendChild(el("p", "lede", "同一批 held-out 题上，每个模型<b>怎么</b>做题。“思考字符”是模型 reasoning 文本的长度，“生成 token”是模型自己输出的 token（不含 prompt 和工具返回），“上下文 token”是会话结束时的全部上下文。成功会话的长度还取决于“解出了哪些题”，所以右侧的<b>同题比值</b>只在参照模型和该模型都解出的题上计算：每题先对成功会话取平均，再取各题比值的中位数，&lt; 1 表示比参照更短。训练曲线 §3.3 的长度统计受批次题目组成影响，看思考量是否下降应以本表为准。"));
+    const init = initEval(), stage = (e) => (e.run === "base" ? "—" : e.run === "sft-v1" ? "SFT" : "RL");
+    const n0 = (v) => (v == null ? "—" : fmt(v, "compact")), r2 = (v) => (v == null ? "—" : "×" + v.toFixed(2));
+    const one = (B, f, k) => `${k(B[f + "/all"])}<span class="ci">${k(B[f + "/ok"])} / ${k(B[f + "/fail"])}</span>`;
+    const ratio = (M, f) => (M && M[f + "/ratio"] != null ? `${r2(M[f + "/ratio"])}<span class="ci">${M[f + "/shorter"]}/${M.tasks} 题更短</span>` : "—");
+    const body = (list) => list.map((e) => {
+      const B = e.metrics.behaviour, M = B.matched;
+      return `<tr class="${e === init ? "sel" : ""}"><td>${esc(e.run === "rl-v1" ? `RL update ${e.step}` : e.model === "base" ? "Qwen3.5-4B 基座" : e.model)}</td><td>${stage(e)}</td><td>${B.sessions}<span class="ci">成功 ${B["n/ok"]}</span></td>
+        <td>${one(B, "turns", (v) => (v == null ? "—" : String(Math.round(v))))}</td><td>${one(B, "think", n0)}</td><td>${one(B, "think_turn", n0)}</td><td>${one(B, "gen", n0)}</td><td>${one(B, "ctx", n0)}</td>
+        <td>${B["fail/turn_cap"] == null ? "—" : pp(B["fail/turn_cap"]) + "%"}</td><td>${ratio(M, "turns")}</td><td>${ratio(M, "think")}</td><td>${ratio(M, "think_turn")}</td><td>${ratio(M, "gen")}</td></tr>`;
+    }).join("");
+    tabNo++;
+    const tw = el("div", "table-wrap"), nc = 13;
+    const rlRows = rows.filter((e) => e.run === "rl-v1");
+    tw.innerHTML = `<table class="paper"><thead><tr><th rowspan="2">模型</th><th rowspan="2">阶段</th><th rowspan="2">会话</th><th colspan="5">中位数（全部；小字为 成功 / 失败）</th><th rowspan="2">失败中轮数触顶</th><th colspan="4">同题比值（双方都解出的题）</th></tr>
+      <tr><th>模型轮数</th><th>思考字符</th><th>思考字符 / 轮</th><th>生成 token</th><th>上下文 token</th><th>轮数</th><th>思考字符</th><th>思考 / 轮</th><th>生成 token</th></tr></thead><tbody>
+      ${body(rows.filter((e) => e.run !== "rl-v1"))}${rlRows.length ? `<tr class="grp"><td colspan="${nc}">RL v1（同题比值相对 ● 初始化）</td></tr>${body(rlRows)}` : ""}</tbody></table>`;
+    s.appendChild(tw);
+    s.appendChild(el("p", "caption", `<b>Table ${tabNo}.</b>held-out 开发集上的行为统计（所有数为每会话的中位数）。“模型轮数”为模型发言次数；“思考字符 / 轮”为单次发言的思考长度。“失败中轮数触顶”为失败会话中交互轮数接近上限的比例，衡量“没做完”而不是“做错了”。同题比值：SFT 行相对基座，RL 行相对 ● 初始化；小字为比参照更短的题数 / 可比题数。可比题只有几十道，比值在 ×0.9–×1.1 之间的变化不可分辨。`));
+    // Figure: along RL, update 0 = init
+    const pts = (init && init.metrics.behaviour ? [{ step: 0, metrics: init.metrics }] : []).concat(rlRows);
+    if (pts.length < 2) return;
+    const xs = pts.map((e) => e.step), B = (e) => e.metrics.behaviour;
+    const line = (title, i, d, series, kind, refs) => {
+      const mk = (host, height) => Charts.line(host, { series, refs, xMode: "beh" + (height ? "-modal" : ""), integerX: true, xMin: -0.4, xMax: Math.max(10, ...xs), fmt: (v) => (kind === "ratio" ? "×" + v.toFixed(2) : fmt(v, kind)), xFmt: (v) => String(Math.round(v)), xLabel: "update", height: height || 170, sparseNote: false });
+      return panel(title, letter(i), "", d, (h) => mk(h), () => openModal(title, d, series.flatMap((x) => x.y), kind === "ratio" ? "num" : kind, (h) => mk(h, 420)));
+    };
+    const okf = (f) => [{ name: "成功", color: css("--good"), x: xs, y: pts.map((e) => B(e)[f + "/ok"] ?? null) }, { name: "失败", color: css("--crit"), x: xs, y: pts.map((e) => B(e)[f + "/fail"] ?? null) }];
+    const pal = Charts.palette();
+    const mt = (f, j, name) => ({ name, color: pal[j], x: [0, ...rlRows.map((e) => e.step)], y: [1, ...rlRows.map((e) => (B(e).matched || {})[f + "/ratio"] ?? null)] });
+    figure(s, [
+      line("模型轮数（中位）", 0, "update 0 = SFT 初始化", okf("turns"), "num"),
+      line("思考字符 / 轮（中位）", 1, "单次发言的思考长度", okf("think_turn"), "compact"),
+      line("生成 token / 会话（中位）", 2, "模型自己输出的 token", okf("gen"), "compact"),
+      line("同题比值 vs 初始化", 3, "双方都解出的题；< 1 为更短", [mt("turns", 0, "轮数"), mt("think", 1, "思考字符"), mt("think_turn", 2, "思考 / 轮"), mt("gen", 3, "生成 token")], "ratio", [{ y: 1, label: "= 初始化" }]),
+    ], "沿 RL 更新的 held-out 行为。(a–c) 成功与失败会话分开的中位数；(d) 同题比值，虚线 ×1 为与初始化相同。思考是否变少看 (b)(d)：比值低于 1 且持续下降才说明在压缩思考；轮数下降而单轮思考不降，说明省掉的是重复的试探步骤。");
   }
 
   function rlSection(root) {
     const rl = run("rl"); if (!rl) return;
-    const s = sec(root, "3", "RL 训练动态", "以下统计均来自训练分布上的 rollout（每题一组 8 次采样），与 held-out 评测相互独立。");
+    const s = sec(root, "3", "RL 训练动态", "以下统计来自训练题上的 rollout（每题一组 8 次采样），与 held-out 评测相互独立。注意两种口径：<b>收集窗口</b> = 两次更新之间完成的全部题组（含随后被丢弃的），<b>更新批次</b> = 实际进入本次梯度的有差异题组。两者的题目都由自适应课程挑选，曲线的升降首先反映“在练哪些题”，模型能力的变化只看 §2。");
     s.appendChild(controls());
     const D = DOMAINS.map((d) => dLabel(d[0]));
     sub(s, "3.1", "奖励与难度分布");
     const hist = Array.from({ length: 9 }, (_, i) => lastOf(ser(rl, `groups/hist/${i}`)));
-    const histPanel = panel(`通过数分布 · update ${rl.step.last ?? "—"}`, letter(3), "", "本步题组按“8 次中通过几次”的占比；两端不产生梯度",
+    const histPanel = panel(`通过数分布（收集窗口）· update ${rl.step.last ?? "—"}`, letter(3), "", "题组按“8 次中通过几次”的占比；两端（0/8、8/8）被丢弃，不产生梯度",
       (h) => Charts.bars(h, { labels: hist.map((_, i) => `${i}/8`), values: hist, color: runColor("rl"), fmt: (v) => fmt(v, "pct"), height: 170 }));
     figure(s, [
-      metricPanel(rl, { title: "平均通过率 avg@8", tags: "reward/avg@8", yMin: 0 }, 0),
-      metricPanel(rl, { title: "各领域通过率", tags: DOMAINS.map((d) => "reward/" + d[0]), names: D, yMin: 0, desc: "训练分布上，各任务领域的 avg@8" }, 1),
-      metricPanel(rl, { title: "题组结果构成", tags: ["groups/all_fail", "groups/mixed", "groups/all_pass"], names: ["全失败", "有差异", "全通过"], yMin: 0, desc: "只有“有差异”的题组提供学习信号" }, 2),
+      metricPanel(rl, { title: "训练题采样通过率 avg@8", tags: "reward/avg@8", yMin: 0, desc: "收集窗口内全部题组；随课程挑题变化，不是能力曲线" }, 0),
+      metricPanel(rl, { title: "各领域训练题采样通过率", tags: DOMAINS.map((d) => "reward/" + d[0]), names: D, yMin: 0, desc: "口径同 (a)，按领域；题少的领域单步波动大" }, 1),
+      metricPanel(rl, { title: "收集到的题组：结果构成", tags: ["groups/all_fail", "groups/mixed", "groups/all_pass"], names: ["全失败", "有差异", "全通过"], yMin: 0, desc: "收集窗口内占比；只有“有差异”的题组产生梯度" }, 2),
       histPanel,
-      metricPanel(rl, { title: "题组数", tags: ["groups/finished", "groups/trained"], names: ["完成", "进入训练"], yMin: 0, desc: "完成的题组中奖励有差异者进入梯度" }, 4),
-      metricPanel(rl, { title: "训练批次的领域构成", tags: DOMAINS.map((d) => "mix/" + d[0]), names: D, yMin: 0, desc: "每次更新所用题组按领域的占比" }, 5),
-    ], "奖励与难度。(a–b) 训练分布上的通过率会随课程调度而变化，不能直接当作泛化指标；(c–e) 组相对优势只在组内奖励有差异时非零，因此有效题组的比例决定了每步的有效样本量。");
+      metricPanel(rl, { title: "题组数", tags: ["groups/finished", "groups/mixed_count", "groups/trained"], names: ["收集完成", "其中有差异", "用于本次更新"], kind: "int", yMin: 0, desc: "完成数与有差异数的比值即“有效率”，决定凑满一次更新要收集多久" }, 4),
+      metricPanel(rl, { title: "更新批次的领域构成", tags: DOMAINS.map((d) => "mix/" + d[0]), names: D, yMin: 0, desc: "本次更新所用题组中各领域的占比" }, 5),
+    ], "奖励与难度。(a–d) 统计收集窗口内的全部题组。课程会上调新题比例、对已掌握的题降采样，这两者都会让 (a)(b) 下降，所以它们说明“当前在练的题有多难”，不能当作能力或泛化指标。(c–e) 组内奖励全同的题组优势为 0 而被丢弃；每次更新凑满固定数量的有差异题组，有差异的比例越低，凑满一次更新需要的时间越长。");
     sub(s, "3.2", "优化稳定性");
     figure(s, [
-      metricPanel(rl, { title: "策略熵", tags: "optim/entropy", refs: [{ y: 0.1, label: "坍缩线 0.1" }] }, 0),
+      metricPanel(rl, { title: "策略熵（更新批次 token）", tags: "optim/entropy", refs: [{ y: 0.1, label: "坍缩线 0.1" }] }, 0),
       metricPanel(rl, { title: "训推 log-prob 差", tags: "optim/train_infer_logprob_gap", refs: [{ y: 0.02, label: "红线 0.02" }], yMin: 0 }, 1),
       metricPanel(rl, { title: "重要性权重屏蔽率", tags: "optim/is_mask_rate", refs: [{ y: 1e-3, label: "0.1%" }], yMin: 0 }, 2),
-      metricPanel(rl, { title: "梯度范数", tags: "optim/grad_norm", yMin: 0 }, 3),
-      metricPanel(rl, { title: "策略损失", tags: "optim/policy_loss" }, 4),
-    ], "优化稳定性。训练与推理使用不同引擎，二者对同一 token 的概率差（b）过大时离策略校正会失效；越界的重要性权重被屏蔽（c）。熵（a）持续快速下降是模式坍缩的先兆。虚线为监控阈值，越线会自动告警并暂停。");
+      metricPanel(rl, { title: "梯度范数（裁剪前）", tags: "optim/grad_norm", yMin: 0 }, 3),
+      metricPanel(rl, { title: "策略损失（不是进度信号）", tags: "optim/policy_loss" }, 4),
+    ], "优化稳定性。训练与推理使用不同引擎，二者对同一 token 的概率差（b）过大时离策略校正会失效；越界的重要性权重被屏蔽（c）。熵（a）持续快速下降是模式坍缩的先兆，单步的起伏多半来自批次题目组成。(e) 优势在组内零均值，损失数值不随训练单调变化，只用于发现异常。虚线为监控阈值，越线会自动告警并暂停。");
     sub(s, "3.3", "Rollout 行为");
     figure(s, [
-      metricPanel(rl, { title: "交互轮数", tags: ["rollout/turns_mean", "rollout/turns_max"], names: ["平均", "最大"], kind: "num", yMin: 0, desc: "每条轨迹中模型与环境的交互轮数" }, 0),
-      metricPanel(rl, { title: "轨迹长度：成功 vs 失败", tags: ["rollout/tokens_mean_success", "rollout/tokens_mean_failure"], names: ["成功", "失败"], yMin: 0, desc: "长度差可提示“越长越好”或“过早放弃”的偏移" }, 1),
-      metricPanel(rl, { title: "截断率", tags: "rollout/truncated_ratio", yMin: 0 }, 2),
-      metricPanel(rl, { title: "基础设施失败率", tags: "rollout/infra_error_rate", refs: [{ y: 0.1, label: "10%" }], yMin: 0 }, 3),
-      metricPanel(rl, { title: "策略滞后", tags: "rollout/policy_lag", kind: "num", yMin: 0 }, 4),
+      metricPanel(rl, { title: "模型轮数（更新批次）", tags: ["rollout/turns_mean", "rollout/turns_max"], names: ["平均", "最长一条"], kind: "num", yMin: 0, desc: "每条轨迹的模型发言次数" }, 0),
+      metricPanel(rl, { title: "上下文长度：成功 vs 失败", tags: ["rollout/tokens_mean_success", "rollout/tokens_mean_failure"], names: ["成功", "失败"], yMin: 0, desc: "更新批次；含 prompt 与工具返回，长 ≠ 想得多（见 §2.1）" }, 1),
+      metricPanel(rl, { title: "截断比例（更新批次）", tags: "rollout/truncated_ratio", yMin: 0, desc: "达到长度或轮数预算的样本比例" }, 2),
+      metricPanel(rl, { title: "基础设施失败率（收集窗口）", tags: "rollout/infra_error_rate", refs: [{ y: 0.1, label: "10%" }], yMin: 0 }, 3),
+      metricPanel(rl, { title: "策略滞后（版本数）", tags: "rollout/policy_lag", kind: "num", yMin: 0 }, 4),
       metricPanel(rl, { title: "重复退化比例", tags: "rollout/repetition_frac", yMin: 0 }, 5),
-    ], "Rollout 行为。基础设施失败（沙箱或网络故障）的会话不计入奖励，也不参与训练；由模型自身动作造成的环境损坏按失败计。异步收集导致的策略滞后（e）有上限。");
+    ], "Rollout 行为。(a–c, f) 只统计进入本次更新的有差异题组，随批次里是哪些题而大幅波动，不宜解读为“模型变长 / 变短”；同一批题上的前后对比见 §2.1。(d) 基础设施失败（沙箱或网络故障）的会话不计入奖励，也不参与训练；由模型自身动作造成的环境损坏按失败计。(e) 异步收集导致的策略滞后有上限。");
     sub(s, "3.4", "课程与系统");
     figure(s, [
-      metricPanel(rl, { title: "课程状态", tags: ["curriculum/active", "curriculum/mastered", "curriculum/hard"], names: ["活跃", "已掌握", "过难"], kind: "int", yMin: 0, desc: "按每题的历史通过率在三种状态间迁移" }, 0),
-      metricPanel(rl, { title: "单步耗时", tags: ["system/step_time", "system/rollout_time", "system/train_time"], names: ["总计", "rollout", "训练"], kind: "dur", yMin: 0, desc: "rollout 与训练部分重叠，二者之和可大于总计" }, 1),
-      metricPanel(rl, { title: "每步训练 token", tags: "system/tokens_per_step", yMin: 0 }, 2),
-      metricPanel(rl, { title: "训练吞吐", tags: "system/train_tokens_per_gpu_s", kind: "compact", yMin: 0 }, 3),
+      metricPanel(rl, { title: "课程状态（题数）", tags: ["curriculum/active", "curriculum/mastered", "curriculum/hard"], names: ["正常采样", "已掌握", "过难"], kind: "int", yMin: 0, desc: "按每题的历史通过率在三种状态间迁移；后两种降采样" }, 0),
+      metricPanel(rl, { title: "单步耗时", tags: ["system/step_time", "system/rollout_time", "system/train_time"], names: ["两次更新间隔", "收集", "训练"], kind: "dur", yMin: 0, desc: "收集与上一次训练重叠，二者之和可大于间隔" }, 1),
+      metricPanel(rl, { title: "每次更新的训练 token（估算）", tags: "system/tokens_per_step", yMin: 0 }, 2),
+      metricPanel(rl, { title: "训练吞吐（token / GPU / s）", tags: "system/train_tokens_per_gpu_s", kind: "compact", yMin: 0 }, 3),
       metricPanel(rl, { title: "训练算力利用", tags: "system/train_tflops", kind: "num", yMin: 0, desc: "TFLOPS / GPU（训练阶段）" }, 4),
       metricPanel(rl, { title: "累计采样过的题", tags: "curriculum/seen", kind: "int", yMin: 0 }, 5),
-    ], "课程与系统。(a, f) 自适应课程把采样预算集中在“可学习”区间并持续引入新题；(b–e) 一次更新的大部分时间花在长程 rollout 上。");
+    ], "课程与系统。(a, f) 自适应课程按每题的历史通过率调整采样，并持续引入未见过的题；(b–e) 一次更新的大部分时间花在长程 rollout 上，间隔主要由“凑满有差异题组要多久”决定。");
   }
 
-  function samplerLive(root) {                                        // private only: in-step progress + event feed with task ids
+  function samplerLive(root) {                                        // in-step progress + event feed (public copy has task names removed)
     const rl = run("rl"); if (!rl || !rl.live) return;
     const lv = rl.live, p = lv.progress || {}, dom = p.by_domain || {};
-    const s = sec(root, "3.5", "采样器实况 <span class=\"muted\">· 仅本地</span>", `当前收集 update ${p.collecting_rollout ?? "—"}：已接受 ${p.accepted_groups ?? 0} / ${p.target_groups ?? "—"} 个有效题组${lv.log_time ? ` · 日志 ${stamp(lv.log_time)}` : ""}。`);
+    const s = sec(root, "3.5", "采样器实况" + (S.d.private ? ' <span class="muted">· 仅本地（含题目 ID）</span>' : ""), `当前收集 update ${p.collecting_rollout ?? "—"}：已接受 ${p.accepted_groups ?? 0} / ${p.target_groups ?? "—"} 个有效题组${lv.log_time ? ` · 日志 ${stamp(lv.log_time)}` : ""}。`);
     const names = Object.keys(dom);
     const maxF = Math.max(1, ...names.map((d) => dom[d].finished || 0));
     const g = el("div", "figgrid two");
-    g.innerHTML = `<article class="panel" style="cursor:default"><div class="panel-head"><div class="panel-title">本步各领域题组</div></div><div class="table-wrap">${names.length ? `<table class="paper"><thead><tr><th>领域</th><th>完成</th><th>有差异</th><th>全 0</th><th>全 1</th><th>infra 会话</th></tr></thead><tbody>${names.map((d) => { const x = dom[d]; return `<tr><td>${esc(d)}</td><td>${x.finished ?? 0}<span class="bar" style="width:${(50 * (x.finished || 0)) / maxF}px"></span></td><td>${x.measurable ?? 0}</td><td>${x.zero ?? 0}</td><td>${x.one ?? 0}</td><td>${x.infra_sessions ?? 0}</td></tr>`; }).join("")}</tbody></table>` : '<div class="nodata" style="height:120px">等待本步第一批题组</div>'}</div></article>
+    g.innerHTML = `<article class="panel" style="cursor:default"><div class="panel-head"><div class="panel-title">本步各领域题组</div></div><div class="table-wrap">${names.length ? `<table class="paper"><thead><tr><th>领域</th><th>完成</th><th>有差异</th><th>全 0</th><th>全 1</th><th>infra 会话</th></tr></thead><tbody>${names.map((d) => { const x = dom[d]; return `<tr><td>${esc(dLabel(d))}</td><td>${x.finished ?? 0}<span class="bar" style="width:${(50 * (x.finished || 0)) / maxF}px"></span></td><td>${x.measurable ?? 0}</td><td>${x.zero ?? 0}</td><td>${x.one ?? 0}</td><td>${x.infra_sessions ?? 0}</td></tr>`; }).join("")}</tbody></table>` : '<div class="nodata" style="height:120px">等待本步第一批题组</div>'}</div></article>
       <article class="panel" style="cursor:default"><div class="panel-head"><div class="panel-title">事件流</div><div class="panel-val muted">${(lv.feed || []).length}</div></div><div class="feed">${(lv.feed || []).map((f) => `<div><span class="t">${stamp(f.t).slice(5)}</span><span class="${esc(f.kind)}">${esc(f.text)}</span></div>`).join("") || '<div class="muted">暂无事件</div>'}</div></article>`;
     s.appendChild(g);
   }
@@ -298,9 +351,9 @@
     figure(s, [
       metricPanel(sft, { title: "训练损失", tags: "sft/loss" }, 0),
       metricPanel(sft, { title: "梯度范数", tags: "sft/grad_norm", yMin: 0 }, 1),
-      metricPanel(sft, { title: "学习率", tags: "sft/lr", yMin: 0 }, 2),
-      metricPanel(sft, { title: "每步 token", tags: "sft/tokens_per_step", yMin: 0 }, 3),
-      metricPanel(sft, { title: "每条轨迹监督 token", tags: "sft/response_tokens_mean", yMin: 0 }, 4),
+      sft.series["sft/lr"] ? metricPanel(sft, { title: "学习率", tags: "sft/lr", yMin: 0 }, 2) : metricPanel(sft, { title: "训练算力利用（TFLOPS / GPU）", tags: "sft/train_tflops", kind: "num", yMin: 0 }, 2),
+      metricPanel(sft, { title: "每步 token（样本全长）", tags: "sft/tokens_per_step", yMin: 0 }, 3),
+      metricPanel(sft, { title: "每条样本 prompt 之后的 token", tags: "sft/response_tokens_mean", yMin: 0 }, 4),
       metricPanel(sft, { title: "单步耗时", tags: "sft/step_time", yMin: 0 }, 5),
     ], "SFT 训练曲线。轨迹长度差异很大，每步 token 数（d）随批次波动；训练损失的阶梯形下降对应 epoch 边界。验收看的是表 1 的 held-out 指标，而不是训练损失。");
   }
@@ -392,8 +445,8 @@
 
     // ---- private: task-level matrix
     const mx = ck.matrix;
-    if (S.d.private && mx && mx.rows && mx.rows.length) {
-      const s3 = sec(root, "3", "逐题结果 <span class=\"muted\">· 仅本地</span>", "每格为该题在该检查点的通过数 / 有效采样数，颜色深浅为通过率。行按领域分组、组内按 RL 初始化的通过率排序；最后一列为最新 RL 评测相对初始化的变化。");
+    if (mx && mx.rows && mx.rows.length) {
+      const s3 = sec(root, "3", "逐题结果" + (S.d.private ? ' <span class="muted">· 仅本地（真实题目 ID）</span>' : ""), `每格为该题在该检查点的通过数 / 有效采样数，颜色深浅为通过率。行按领域分组、组内按 RL 初始化的通过率排序；最后一列为最新 RL 评测相对初始化的变化。${S.d.private ? "" : "题目以匿名编号表示。"}配对差的“↑/↓”就是这张表最后一列的计数：大量题目在 ±1 次采样之间来回跳动，是单次评测噪声的直观来源。`);
       const cols = mx.cols, ci0 = cols.indexOf(ck.init), cl = cols.length - 1;
       const head = cols.map((c) => { const it = items.find((i) => i.eval_key === c); return `<th>${it ? ckShort(it) : esc(c)}</th>`; }).join("");
       let lastD = null;
@@ -433,7 +486,7 @@
     const drawMain = () => {
       draws.length = 0; mainc.innerHTML = ""; mainc.appendChild(controls());
       const q = S.q.toLowerCase(), items = q ? all.filter(([, t]) => t.toLowerCase().includes(q)) : groups[S.group];
-      const g = el("div", "figgrid"); items.slice(0, 60).forEach(([r, t], i) => g.appendChild(metricPanel(r, { title: t, tags: t, raw: !!r.raw, desc: `${r.label}${desc(t) ? " · " + desc(t) : ""}` }, i % 26))); mainc.appendChild(g);
+      const g = el("div", "figgrid"); items.slice(0, 60).forEach(([r, t], i) => g.appendChild(metricPanel(r, { title: t, tags: t, raw: !!r.raw, desc: `${r.label}${desc((r.aliases || {})[t] || t) ? " · " + desc((r.aliases || {})[t] || t) : ""}` }, i % 26))); mainc.appendChild(g);
     };
     side.querySelector("input").oninput = (e) => { S.q = e.target.value; drawList(); drawMain(); };
     ex.appendChild(side); ex.appendChild(mainc); root.appendChild(ex); drawList(); drawMain();
@@ -472,7 +525,7 @@
       <p>开发集由训练中从不出现的题目组成，覆盖与训练相同的领域。SFT 验收每题独立采样 4 次，RL 期间每 10 次更新评测一次、每题采样 2 次（温度 1.0）。pass@k 按题用无偏估计计算后平均，所以采样次数不同的评测在 k ≤ 2 时可直接比较；区间用按题自助法估计，模型之间的比较用同一批题上的逐题配对差。评测用于发现退化与选择检查点；最终的私有测试集只对最终模型评测一次，不参与任何决策。</p>
       <h2><span class="no">7</span>稳定性监控</h2>
       <p>训练由一个监督进程全天候看护：出现 NaN、策略熵低于 0.1、训推概率差连续超过阈值、或一小时内全部会话都是基础设施失败时，自动停止训练并告警；梯度尖峰、屏蔽率升高、基础设施失败率超过 10%、held-out 指标连续低于初始化等情况触发告警。崩溃后从最近检查点自动恢复。</p>
-      <div class="note">本页只公开聚合指标。题目身份、数据来源与规模、全部超参数、课程调度规则与工程实现均未公开。</div>
+      <div class="note">本页公开全部训练曲线（中性命名）、held-out 逐题结果（匿名题号）、同题行为统计、检查点清单与采样器事件（去除题名）。题目身份、数据来源与规模、教师模型、全部超参数、课程调度规则与工程实现均未公开。</div>
       ${S.d.private && S.d.recipe ? `<h2><span class="no">A</span>完整配方 <span class="muted">· 仅本地，不对外发布</span></h2>
       <table class="paper recipe"><tbody>${S.d.recipe.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</tbody></table>` : ""}
       <h2><span class="no">8</span>指标释义</h2>
